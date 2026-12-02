@@ -1,0 +1,15 @@
+{{define "content"}}
+<div class="auth-card">
+  <div class="auth-brand"><span class="brand-mark big">{{template "icon" "relay"}}</span></div>
+  <h1>Sign in to Relay</h1>
+  <p class="muted">Manage your customers and plans.</p>
+  {{if .Err}}<div class="flash flash-bad" role="alert">{{template "icon" "alert"}}<span>{{.Err}}</span></div>{{end}}
+  <form method="post" action="{{u "/login"}}" class="stack">
+    {{template "csrf" .}}
+    <label class="field"><span>Username</span><input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus value="{{.D.Username}}"></label>
+    <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" required></label>
+    <button class="btn btn-primary btn-block" data-busy>Sign in</button>
+  </form>
+  <p class="auth-foot">Relay v{{.Version}}</p>
+</div>
+{{end}}

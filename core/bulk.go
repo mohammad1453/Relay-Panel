@@ -1,0 +1,271 @@
+package core
+
+import (
+	"fmt"
+	"sort"
+
+	"relay/store"
+	"relay/xui"
+)
+
+// Bulk actions.
+var BulkActions = []string{"add", "remove", "move", "enable", "disable"}
+
+// PlanBulk works out, for each customer, what a bulk change would do or why
+// it is skipped. Nothing is changed; this is the preview.
+func (s *Service) PlanBulk(actorID int64, ids []int64, action string, chosen []int) ([]*store.JobItem, error) {
+	known := false
+	for _, a := range BulkActions {
+		known = known || a == action
+	}
+	if !known {
+		return nil, Err("invalid_input")
+	}
+	chosen = sortedUnique(chosen)
+	single := s.Remote().SingleInbound()
+	var plan []*store.JobItem
+	var err error
+	s.Store.Read(func(d *store.Data) {
+		actor := d.User(actorID)
+		if actor == nil {
+			err = ErrStatus("forbidden", 403)
+			return
+		}
+		if action == "add" || action == "remove" || action == "move" {
+			if len(chosen) == 0 {
+				err = Err("no_inbound")
+				return
+			}
+			for _, id := range chosen {
+				if d.Inbound(id) == nil {
+					err = Err("no_inbound")
+					return
+				}
+			}
+			if action == "move" && len(protocolsOf(d, chosen)) != 1 {
+				err = Err("mixed_protocols")
+				return
+			}
+			if action == "move" && len(chosen) > 1 && single {
+				err = Err("single_inbound")
+				return
+			}
+		}
+		seen := map[int64]bool{}
+		for _, cid := range ids {
+			if seen[cid] {
+				continue
+			}
+			seen[cid] = true
+			c := d.Customer(cid)
+			if c == nil || (!actor.IsAdmin() && c.OwnerID != actor.ID) {
+				continue
+			}
+			owner := d.User(c.OwnerID)
+			item := &store.JobItem{CustomerID: cid, Email: c.Email, Before: sortedUnique(c.Inbound), State: "waiting"}
+			item.After = item.Before
+			if owner != nil {
+				item.Owner = owner.Username
+			}
+			plan = append(plan, item)
+			item.Reason = bulkSkip(d, s.now(), c, owner, action, chosen, single, item)
+			if item.Reason != "" {
+				item.State = "skipped"
+			}
+		}
+	})
+	return plan, err
+}
+
+func bulkSkip(d *store.Data, now int64, c *store.Customer, owner *store.User, action string, chosen []int, single bool, item *store.JobItem) string {
+	switch {
+	case c.Pending != nil:
+		return "bulk_in_progress"
+	case c.Issue != "":
+		return "bulk_attention"
+	case owner == nil || owner.Suspended:
+		return "bulk_owner_suspended"
+	case !owner.IsAdmin() && !owner.Plan.Active(now):
+		return "bulk_plan_expired"
+	}
+	if action == "enable" || action == "disable" {
+		on := action == "enable"
+		item.Enable = &on
+		if store.Bool(c.Client, "enable", true) == on {
+			return "bulk_already"
+		}
+		return ""
+	}
+	current := item.Before
+	protocols := protocolsOf(d, current)
+	var after []int
+	switch action {
+	case "add":
+		var usable []int
+		for _, id := range chosen {
+			if len(protocols) == 0 || protocols[d.Inbound(id).Protocol] {
+				usable = append(usable, id)
+			}
+		}
+		if len(protocols) == 0 && len(protocolsOf(d, usable)) > 1 {
+			return "mixed_protocols"
+		}
+		if len(usable) == 0 {
+			return "bulk_different_protocol"
+		}
+		after = sortedUnique(append(append([]int{}, current...), usable...))
+	case "remove":
+		for _, id := range current {
+			if !hasInt(chosen, id) {
+				after = append(after, id)
+			}
+		}
+		if sameSet(after, current) {
+			return "bulk_not_on_inbound"
+		}
+		if len(after) == 0 {
+			return "bulk_last_inbound"
+		}
+	case "move":
+		if len(protocols) > 0 && !protocols[d.Inbound(chosen[0]).Protocol] {
+			return "bulk_different_protocol"
+		}
+		after = chosen
+	}
+	if sameSet(after, current) {
+		return "bulk_already"
+	}
+	if len(after) > 1 && single {
+		return "single_inbound"
+	}
+	for _, id := range after {
+		if hasInt(current, id) {
+			continue
+		}
+		if ib := d.Inbound(id); ib == nil || !ib.Enabled {
+			return "inbound_unavailable"
+		}
+		if !owner.IsAdmin() && !hasInt(owner.Inbounds, id) {
+			return "bulk_inbound_denied"
+		}
+	}
+	item.After = sortedUnique(after)
+	return ""
+}
+
+// StartBulk saves a bulk job and runs it in the background. It returns the job ID.
+func (s *Service) StartBulk(actorID int64, action string, chosen []int, plan []*store.JobItem, summary string) (string, error) {
+	changes := 0
+	for _, it := range plan {
+		if it.State == "waiting" {
+			changes++
+		}
+	}
+	if changes == 0 {
+		return "", Err("bulk_nothing")
+	}
+	id := xui.RandomToken(12)
+	err := s.Store.Update(func(d *store.Data) error {
+		actor, err := actorOK(d, actorID)
+		if err != nil {
+			return err
+		}
+		d.Jobs = append(d.Jobs, &store.Job{ID: id, ActorID: actor.ID, Kind: action, Summary: summary, Status: "running", Items: plan, Created: s.now(), Updated: s.now()})
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	go s.runBulk(id)
+	return id, nil
+}
+
+// runBulk applies a bulk job customer by customer; each one is a normal, checked edit.
+func (s *Service) runBulk(id string) {
+	var actorID int64
+	var items []store.JobItem
+	s.Store.Read(func(d *store.Data) {
+		if j := d.Job(id); j != nil {
+			actorID = j.ActorID
+			for _, it := range j.Items {
+				items = append(items, *it)
+			}
+		}
+	})
+	for i, it := range items {
+		if it.State != "waiting" {
+			continue
+		}
+		var result string
+		var err error
+		if it.Enable != nil {
+			result, err = s.SetEnabled(actorID, it.CustomerID, *it.Enable)
+		} else {
+			result, err = s.SetInbounds(actorID, it.CustomerID, it.After)
+		}
+		state, reason := "done", ""
+		if err != nil {
+			state, reason = "failed", Code(err)
+		} else if result == Waiting {
+			reason = "bulk_confirming"
+		}
+		s.Store.Update(func(d *store.Data) error {
+			if j := d.Job(id); j != nil && i < len(j.Items) {
+				j.Items[i].State, j.Items[i].Reason = state, reason
+				j.Updated = s.now()
+			}
+			return nil
+		})
+	}
+	s.Store.Update(func(d *store.Data) error {
+		j := d.Job(id)
+		if j == nil {
+			return nil
+		}
+		j.Status, j.Updated = "finished", s.now()
+		s.logEvent(d, d.User(j.ActorID), "bulk", fmt.Sprintf("changed many customers: **%s** — %d changed, %d skipped, %d failed",
+			j.Summary, j.Count("done"), j.Count("skipped"), j.Count("failed")), "/jobs/"+j.ID, ownerOf2(d, j.ActorID), 0)
+		return nil
+	})
+}
+
+func ownerOf2(d *store.Data, uid int64) int64 {
+	if u := d.User(uid); u != nil {
+		return ownerOf(u)
+	}
+	return 0
+}
+
+// InterruptJobs marks jobs cut off by a restart; their remaining customers were not changed.
+func (s *Service) InterruptJobs() {
+	s.Store.Update(func(d *store.Data) error {
+		for _, j := range d.Jobs {
+			if j.Status != "running" {
+				continue
+			}
+			for _, it := range j.Items {
+				if it.State == "waiting" {
+					it.State, it.Reason = "skipped", "bulk_interrupted"
+				}
+			}
+			j.Status = "interrupted"
+		}
+		return nil
+	})
+}
+
+// SortCustomers sorts a list by the chosen column.
+func SortCustomers(list []store.Customer, by string) {
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		switch by {
+		case "name":
+			return a.Email < b.Email
+		case "usage":
+			return a.Used > b.Used
+		case "limit":
+			return a.Limit > b.Limit
+		}
+		return a.ID > b.ID
+	})
+}

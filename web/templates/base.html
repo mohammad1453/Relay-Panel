@@ -1,0 +1,69 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}} · Relay</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="{{u "/static/app.css"}}">
+<script src="{{u "/static/theme.js"}}"></script>
+<script src="{{u "/static/app.js"}}" defer></script>
+</head>
+<body>
+{{if .User}}
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="{{u "/"}}"><span class="brand-mark">{{template "icon" "relay"}}</span><span>Relay</span></a>
+    <nav class="nav">
+      {{template "navlink" dict "P" . "Href" "/" "Icon" "home" "Label" "Dashboard"}}
+      {{template "navlink" dict "P" . "Href" "/customers" "Icon" "users" "Label" "Customers"}}
+      {{if .User.IsAdmin}}
+      {{template "navlink" dict "P" . "Href" "/resellers" "Icon" "briefcase" "Label" "Resellers"}}
+      {{template "navlink" dict "P" . "Href" "/inbounds" "Icon" "server" "Label" "Inbounds"}}
+      {{template "navlink" dict "P" . "Href" "/attention" "Icon" "alert" "Label" "Needs attention" "Badge" .Attention}}
+      {{end}}
+      {{template "navlink" dict "P" . "Href" "/activity" "Icon" "activity" "Label" "Activity"}}
+      <div class="nav-sep"></div>
+      {{if .User.IsAdmin}}{{template "navlink" dict "P" . "Href" "/settings" "Icon" "settings" "Label" "Settings"}}{{end}}
+      {{template "navlink" dict "P" . "Href" "/account" "Icon" "user" "Label" "Account"}}
+    </nav>
+    <div class="me">
+      <span class="avatar">{{initial .User.Username}}</span>
+      <div class="me-text"><b>{{.User.Username}}</b><small>{{if .User.IsAdmin}}Admin{{else}}Reseller{{end}} · v{{.Version}}</small></div>
+      <form method="post" action="{{u "/logout"}}">{{template "csrf" .}}<button class="icon-btn" title="Sign out" aria-label="Sign out">{{template "icon" "logout"}}</button></form>
+    </div>
+  </aside>
+  <div class="scrim" data-close-menu></div>
+  <div class="main">
+    <header class="topbar">
+      <button type="button" class="icon-btn menu-btn" data-open-menu aria-label="Menu" aria-controls="sidebar">{{template "icon" "menu"}}</button>
+      <div class="topbar-title">{{.Title}}</div>
+      <div class="topbar-end">
+        {{if .Sync.Failing}}<span class="sync bad" title="3X-UI can't be reached">3X-UI unreachable</span>
+        {{else if .Sync.OK}}<span class="sync ok" title="Last sync {{date .Sync.OK}}">Synced {{rel .Sync.OK}}</span>
+        {{else}}<span class="sync wait">Waiting for first sync</span>{{end}}
+        <form method="post" action="{{u "/sync"}}">{{template "csrf" .}}<button class="icon-btn" title="Sync with 3X-UI now" aria-label="Sync now" data-busy>{{template "icon" "refresh"}}</button></form>
+        <button type="button" class="icon-btn" data-theme-toggle title="Light or dark" aria-label="Light or dark">{{template "icon" "moon"}}</button>
+      </div>
+    </header>
+    <main class="content">
+      {{if .Msg}}<div class="flash flash-ok" role="status">{{template "icon" "check"}}<span>{{.Msg}}</span><button type="button" class="flash-x" data-dismiss aria-label="Close">×</button></div>{{end}}
+      {{if .Err}}<div class="flash flash-bad" role="alert">{{template "icon" "alert"}}<span>{{.Err}}</span><button type="button" class="flash-x" data-dismiss aria-label="Close">×</button></div>{{end}}
+      {{if and .Sync.Failing .User.IsAdmin}}<div class="flash flash-warn">{{template "icon" "alert"}}<span><b>3X-UI can't be reached.</b> {{t .Sync.Code}}</span></div>{{end}}
+      {{if and .Sync.Missing .User.IsAdmin}}<div class="flash flash-warn">{{template "icon" "alert"}}<span><b>{{.Sync.Missing}} customers are not in 3X-UI.</b> Relay kept them, because this usually means it is connected to the wrong 3X-UI (for example right after moving servers). Check the address in <a href="{{u "/settings"}}">Settings</a>. If they really were deleted in 3X-UI:
+        <form method="post" action="{{u "/settings/remove-missing"}}" class="inline">{{template "csrf" .}}{{template "confirm" dict "Class" "btn-sm" "Label" "Remove them from Relay" "Ask" "Click again to remove them"}}</form></span></div>{{end}}
+      {{template "content" .}}
+    </main>
+  </div>
+</div>
+{{else}}
+<main class="auth">
+  <button type="button" class="icon-btn theme-corner" data-theme-toggle aria-label="Light or dark">{{template "icon" "moon"}}</button>
+  {{template "content" .}}
+</main>
+{{end}}
+</body>
+</html>{{end}}
+
+{{define "navlink"}}<a class="nav-item{{if active .P.Path .Href}} on{{end}}" href="{{u .Href}}"{{if active .P.Path .Href}} aria-current="page"{{end}}>{{template "icon" .Icon}}<span>{{.Label}}</span>{{if .Badge}}<span class="badge">{{.Badge}}</span>{{end}}</a>{{end}}

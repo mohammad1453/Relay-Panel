@@ -1,0 +1,22 @@
+{{define "content"}}
+{{$p := .}}{{$j := .D.Job}}
+<a class="crumb" href="{{u "/customers"}}">← Customers</a>
+<div class="head"><div><h1 class="title-tag">{{$j.Summary}} {{if eq $j.Status "running"}}<span class="tag tag-warning">Running</span>{{else if eq $j.Status "finished"}}<span class="tag tag-success">Finished</span>{{else}}<span class="tag tag-muted">Stopped</span>{{end}}</h1>
+<p class="muted">Started {{rel $j.Created}}.{{if eq $j.Status "running"}} You can leave this page; it continues in the background.{{end}}</p></div></div>
+<div class="stats"{{if eq $j.Status "running"}} data-reload="2"{{end}}>
+  <div class="stat"><small>Changed</small><b>{{.D.Done}}</b></div>
+  <div class="stat"><small>Skipped</small><b>{{.D.Skipped}}</b></div>
+  <div class="stat"><small>Failed</small><b>{{.D.Failed}}</b></div>
+  <div class="stat"><small>Waiting</small><b>{{.D.Waiting}}</b></div>
+</div>
+<section class="card flush">
+<table class="table table-cards">
+  <thead><tr><th>Customer</th><th>Result</th><th>Inbounds after</th></tr></thead>
+  <tbody>{{range $j.Items}}<tr>
+    <td data-label="Customer"><a href="{{u "/customers/"}}{{.CustomerID}}">{{.Email}}</a></td>
+    <td data-label="Result">{{if eq .State "done"}}<span class="tag tag-success">Changed</span>{{else if eq .State "failed"}}<span class="tag tag-danger">Failed</span>{{else if eq .State "skipped"}}<span class="tag tag-muted">Skipped</span>{{else}}<span class="tag tag-warning">Waiting</span>{{end}}{{if .Reason}} <small class="muted">{{t .Reason}}</small>{{end}}</td>
+    <td data-label="Inbounds after">{{if .Enable}}{{if deref .Enable}}Turned on{{else}}Turned off{{end}}{{else}}{{range $i, $id := .After}}{{if $i}}, {{end}}{{index $p.D.Names $id}}{{end}}{{end}}</td>
+  </tr>{{end}}</tbody>
+</table>
+</section>
+{{end}}

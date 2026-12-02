@@ -1,0 +1,71 @@
+{{define "content"}}
+<div class="head"><div><h1>Settings</h1><p class="muted">Connection to 3X-UI, customer links, Telegram and backups.</p></div></div>
+{{if .D.Detail}}<p class="ferr">Details: {{.D.Detail}}</p>{{end}}
+
+<section class="card">
+  <header class="card-head"><h2>3X-UI connection</h2>{{if .D.XUIVersion}}<span class="tag tag-success">3X-UI {{.D.XUIVersion}}</span>{{end}}</header>
+  <form method="post" action="{{u "/settings/xui"}}" class="stack">{{template "csrf" .}}
+    <label class="field"><span>3X-UI address</span><input name="xui_url" required spellcheck="false" value="{{.D.XUIURL}}" placeholder="http://127.0.0.1:2053/your-web-path/">
+      <small class="hint">Include the web path. If 3X-UI runs on this server, Relay uses 127.0.0.1 by itself.</small></label>
+    <div class="grid-3">
+      <label class="field"><span>API token</span><input name="xui_token" type="password" autocomplete="off" placeholder="{{if .D.HasToken}}saved — leave empty to keep{{else}}recommended{{end}}"></label>
+      <label class="field"><span>or username</span><input name="xui_user" autocomplete="off" value="{{.D.XUIUser}}"></label>
+      <label class="field"><span>and password</span><input name="xui_password" type="password" autocomplete="off" placeholder="leave empty to keep"></label>
+    </div>
+    <div><button class="btn btn-primary" data-busy>Test and save</button></div>
+  </form>
+</section>
+
+<div class="grid-2">
+<section class="card">
+  <header class="card-head"><h2>Subscription address</h2></header>
+  <p class="muted">Each customer's subscription ID is added to the end, or put <code>{subId}</code> where it goes. Leave empty to hide subscription links.</p>
+  <form method="post" action="{{u "/settings/subscription"}}" class="stack">{{template "csrf" .}}
+    <label class="field"><span>Address</span><input name="sub_url" spellcheck="false" value="{{.D.SubURL}}" placeholder="https://sub.example.com/i/"></label>
+    {{if .D.Example}}<p class="hint">Example: <code>{{.D.Example}}</code></p>{{end}}
+    <div><button class="btn btn-primary" data-busy>Save</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <header class="card-head"><h2>Changes made in 3X-UI</h2></header>
+  <p class="muted">What Relay does when a customer is edited directly in 3X-UI.</p>
+  <form method="post" action="{{u "/settings/remote-changes"}}" class="stack">{{template "csrf" .}}
+    <label class="radio"><input type="radio" name="mode" value="auto"{{if ne .D.Mode "ask"}} checked{{end}}><span><b>3X-UI wins</b> <small class="muted">— copy the change at once, tell you and the reseller, and keep an Undo for 7 days. Free for the reseller.</small></span></label>
+    <label class="radio"><input type="radio" name="mode" value="ask"{{if eq .D.Mode "ask"}} checked{{end}}><span><b>Ask me first</b> <small class="muted">— pause the customer until you accept it under Needs attention.</small></span></label>
+    <div><button class="btn btn-primary" data-busy>Save</button></div>
+  </form>
+</section>
+</div>
+
+<section class="card">
+  <header class="card-head"><h2>Telegram bot</h2>{{if .D.BotName}}<span class="tag tag-success">@{{.D.BotName}}</span>{{end}}</header>
+  <p class="muted">Alerts with buttons for you and your resellers, a daily report, and a daily backup file sent to you. Create a bot with <b>@BotFather</b> and paste its token. Then connect your own Telegram on the <a href="{{u "/account"}}">Account</a> page.</p>
+  {{if .D.BotError}}<p class="ferr">Last Telegram error: {{.D.BotError}}</p>{{end}}
+  <form method="post" action="{{u "/settings/telegram"}}" class="stack">{{template "csrf" .}}
+    <label class="switch"><input type="checkbox" name="enabled"{{if .D.TelegramOn}} checked{{end}}><span class="switch-ui"></span><span>Bot is on</span></label>
+    <div class="grid-3">
+      <label class="field"><span>Bot token</span><input name="token" type="password" autocomplete="off" placeholder="{{if .D.HasBotToken}}saved — leave empty to keep{{else}}123456789:AAE…{{end}}"></label>
+      <label class="field"><span>Daily report at</span><span class="suffix"><input name="report_hour" type="number" min="0" max="23" value="{{.D.ReportHour}}"><span>:00</span></span><small class="hint">Server time</small></label>
+      <label class="field"><span>Daily backup at</span><input name="backup_time" type="time" value="{{.D.BackupTime}}"><small class="hint">Server time. Sent to the admin only.</small></label>
+    </div>
+    <div class="row"><button class="btn btn-primary" data-busy>Save</button></div>
+  </form>
+  {{if .D.Linked}}<div class="row">
+    <form method="post" action="{{u "/settings/telegram/test"}}">{{template "csrf" .}}<button class="btn btn-sm" data-busy>{{template "icon" "send"}}<span>Send a test message</span></button></form>
+  </div>{{end}}
+</section>
+
+<section class="card">
+  <header class="card-head"><h2>Backup and moving to another server</h2></header>
+  <p class="muted">All of Relay's data and settings are one file: <code>{{.D.DataPath}}</code>. A backup is a copy of it. To move Relay, install it on the new server and give the installer this file.</p>
+  <dl class="kv">
+    <div><dt>Last daily backup</dt><dd>{{if .D.BackupError}}<span class="tag tag-danger">Failed</span> {{.D.BackupError}}{{else if .D.LastBackup}}{{.D.LastBackup}}{{else}}None yet{{end}}</dd></div>
+  </dl>
+  <div class="row">
+    <a class="btn" href="{{u "/settings/backup/download"}}">{{template "icon" "download"}}<span>Download backup</span></a>
+    {{if .D.Linked}}<form method="post" action="{{u "/settings/backup/telegram"}}">{{template "csrf" .}}<button class="btn" data-busy>{{template "icon" "send"}}<span>Send backup to my Telegram now</span></button></form>{{end}}
+  </div>
+  <p class="hint">The file holds passwords (hashed), customer keys and the 3X-UI and bot tokens. Keep it private.</p>
+</section>
+{{end}}

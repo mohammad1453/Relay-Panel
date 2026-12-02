@@ -1,0 +1,122 @@
+{{define "content"}}
+{{$v := .D.V}}{{$p := .}}{{$r := .D.R}}
+<a class="crumb" href="{{u "/resellers"}}">← Resellers</a>
+<div class="head">
+  <div><h1 class="title-tag">{{if $r}}{{$r.Username}} {{if $r.Suspended}}<span class="tag tag-muted">Suspended</span>{{else if not $r.Active}}<span class="tag tag-danger">Plan ended</span>{{else}}<span class="tag tag-success">Active</span>{{end}}{{else}}New reseller{{end}}</h1>
+  <p class="muted">{{if $r}}Group <code>{{$r.Tag}}</code> in 3X-UI · {{$r.Customers}} customers · added {{date $r.Created}}{{else}}The reseller signs in with this username and must choose their own password the first time.{{end}}</p></div>
+  {{if $r}}<div class="head-actions"><a class="btn" href="{{u "/customers"}}?owner={{$r.ID}}">{{template "icon" "users"}}<span>Their customers</span></a></div>{{end}}
+</div>
+
+{{if $r}}
+<nav class="tabs">
+  {{range (pairs "overview" "Overview" "plan" "Plan" "activity" "Activity" "danger" "Delete")}}<a class="tab{{if eq (index . 0) $p.D.Tab}} on{{end}}" href="{{u "/resellers/"}}{{$r.ID}}?tab={{index . 0}}">{{index . 1}}</a>{{end}}
+</nav>
+{{end}}
+
+{{if or (not $r) (eq .D.Tab "overview")}}
+<form method="post" class="form-grid">
+  {{template "csrf" .}}
+  <div class="form-main">
+    <section class="card">
+      <header class="card-head"><h2>Account</h2></header>
+      <div class="grid-2 tight">
+        <label class="field"><span>Username</span><input name="username" required autocomplete="off" autocapitalize="none" spellcheck="false" value="{{$v.Username}}"{{if eq .D.Field "username"}} aria-invalid="true"{{end}}>{{if eq .D.Field "username"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
+        <label class="field"><span>{{if $r}}New password <i>optional</i>{{else}}Password{{end}}</span><input name="password" type="password" autocomplete="new-password" minlength="12"{{if not $r}} required{{end}}{{if eq .D.Field "password"}} aria-invalid="true"{{end}}>
+          <small class="hint">{{if $r}}Leave empty to keep it. A new one must be changed at next sign-in.{{else}}At least 12 characters.{{end}}</small>{{if eq .D.Field "password"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
+      </div>
+      {{if not $r}}
+      <label class="field"><span>Group tag</span><input name="tag" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. ali-shop" value="{{$v.Tag}}"{{if eq .D.Field "tag"}} aria-invalid="true"{{end}}>
+        <small class="hint">The client group in 3X-UI for this reseller's customers. It can't be changed later.</small>{{if eq .D.Field "tag"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
+      {{end}}
+      <label class="field"><span>Notes <i>only you see these</i></span><textarea name="notes" rows="2" maxlength="2000">{{$v.Notes}}</textarea></label>
+      {{if $r}}<label class="switch"><input type="checkbox" name="suspended"{{if $v.Suspended}} checked{{end}}><span class="switch-ui"></span><span>Suspended <small class="muted">— can't sign in, and all their customers are turned off until you lift it</small></span></label>{{end}}
+    </section>
+
+    {{if not $r}}
+    <section class="card">
+      <header class="card-head"><h2>First plan</h2></header>
+      <div class="grid-2 tight">
+        <label class="field"><span>Data to sell</span><span class="suffix"><input id="r-volume" name="volume" type="number" min="1" step="any" required value="{{$v.Volume}}"{{if eq .D.Field "volume"}} aria-invalid="true"{{end}}><span>GB</span></span>
+          <span class="quick">{{range (list 100 250 500 1000)}}<button type="button" class="chip-btn" data-fill="r-volume" data-value="{{.}}">{{.}} GB</button>{{end}}</span>{{if eq .D.Field "volume"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
+        <label class="field"><span>Plan ends</span><input id="r-expiry" name="expiry" type="datetime-local" required value="{{$v.Expiry}}"{{if eq .D.Field "expiry"}} aria-invalid="true"{{end}}>
+          <span class="quick">{{range (list 30 60 90)}}<button type="button" class="chip-btn" data-add-days="{{.}}" data-target="r-expiry">+{{.}} days</button>{{end}}</span>{{if eq .D.Field "expiry"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
+      </div>
+    </section>
+    {{end}}
+
+    <section class="card">
+      <header class="card-head"><h2>Allowed inbounds</h2><button type="button" class="link" data-check-all="inbounds">Select all</button></header>
+      <p class="muted">The reseller can only create customers on these.</p>
+      {{if eq .D.Field "inbounds"}}<p class="ferr">{{.Err}}</p>{{end}}
+      <div class="choices">
+        {{range .D.AllInbounds}}
+        <label class="choice{{if not .Enabled}} choice-off{{end}}"><input type="checkbox" name="inbounds" value="{{.ID}}"{{if has $v.Inbounds .ID}} checked{{end}}>
+          <span class="choice-body"><b>{{.Name}}</b><small><span class="proto">{{.Protocol}}</span> port {{.Port}}{{if not .Enabled}} · off{{end}}</small></span><span class="choice-tick">{{template "icon" "check"}}</span></label>
+        {{else}}<div class="empty small">{{template "icon" "server"}}<p>No inbounds yet. They appear after the first sync with 3X-UI.</p></div>{{end}}
+      </div>
+    </section>
+  </div>
+  <aside class="form-side">
+    <section class="card sticky">
+      {{if $r}}<h2>Plan</h2>
+      <dl class="kv"><div><dt>Left to sell</dt><dd><b>{{gb $r.Left}} GB</b></dd></div><div><dt>Sold</dt><dd>{{gb $r.Plan.Sold}} of {{gb $r.Plan.Size}} GB</dd></div><div><dt>Ends</dt><dd>{{date $r.Plan.Expires}}</dd></div></dl>{{end}}
+      <button class="btn btn-primary btn-block" data-busy>{{template "icon" "check"}}<span>{{if $r}}Save changes{{else}}Create reseller{{end}}</span></button>
+      <a class="btn btn-ghost btn-block" href="{{u "/resellers"}}">Cancel</a>
+    </section>
+  </aside>
+</form>
+{{end}}
+
+{{if and $r (eq .D.Tab "plan")}}
+<section class="card plan-card">
+  <div class="plan-top">
+    <div><small class="muted">Left to sell</small><div class="big-num">{{gb $r.Left}} <span>GB</span></div></div>
+    <div class="plan-meta"><span>{{gb $r.Plan.Sold}} sold{{if $r.Plan.Held}} · {{gb $r.Plan.Held}} waiting for 3X-UI{{end}} · {{gb $r.Plan.Size}} GB plan</span><span>{{if $r.Active}}Ends {{date $r.Plan.Expires}} · {{rel $r.Plan.Expires}}{{else}}Ended {{date $r.Plan.Expires}}{{end}}</span></div>
+  </div>
+  {{template "bar" $r.Percent}}
+</section>
+<div class="grid-2">
+  <section class="card">
+    <header class="card-head"><h2>Change this plan</h2></header>
+    <p class="muted">Make the plan bigger or smaller, or move its end date. What is sold stays sold.</p>
+    {{if .D.AdjustError}}<p class="ferr">{{.D.AdjustError}}</p>{{end}}
+    <form method="post" action="{{u "/resellers/"}}{{$r.ID}}/adjust" class="stack">{{template "csrf" .}}
+      <label class="field"><span>Plan size</span><span class="suffix"><input name="volume" type="number" step="any" min="1" required value="{{.D.PlanVolume}}"><span>GB</span></span></label>
+      <label class="field"><span>Ends</span><input name="expiry" type="datetime-local" required value="{{.D.PlanExpiry}}"></label>
+      <button class="btn btn-primary" data-busy>Save plan</button>
+    </form>
+  </section>
+  <section class="card">
+    <header class="card-head"><h2>Start a new plan</h2></header>
+    <p class="muted">Replaces the current plan: new size and end date, nothing sold yet. Use it for a new month.</p>
+    {{if .D.RenewError}}<p class="ferr">{{.D.RenewError}}</p>{{end}}
+    <form method="post" action="{{u "/resellers/"}}{{$r.ID}}/renew" class="stack">{{template "csrf" .}}
+      <label class="field"><span>Plan size</span><span class="suffix"><input id="n-volume" name="volume" type="number" step="any" min="1" required value="{{.D.NewVolume}}"><span>GB</span></span>
+        <span class="quick">{{range (list 100 250 500 1000)}}<button type="button" class="chip-btn" data-fill="n-volume" data-value="{{.}}">{{.}} GB</button>{{end}}</span></label>
+      <label class="field"><span>Ends</span><input name="expiry" type="datetime-local" required value="{{.D.NewExpiry}}"></label>
+      {{template "confirm" dict "Class" "btn-primary" "Label" "Start new plan" "Ask" "Click again to replace the plan"}}
+    </form>
+  </section>
+</div>
+<section class="card">
+  <header class="card-head"><h2>Plan movements</h2></header>
+  {{if .D.Moves}}<ul class="moves">{{range .D.Moves}}
+    <li><span class="mv mv-{{.Kind}}">{{if eq .Kind "sale"}}Sold{{else if eq .Kind "refund"}}Returned{{else if eq .Kind "plan"}}New plan{{else if eq .Kind "accept"}}3X-UI change{{else}}Plan changed{{end}}</span>
+    <span class="mv-what">{{if .Customer}}{{.Customer}}{{end}} <small class="muted">by {{.By}}</small></span>
+    <b class="num">{{if .Amount}}{{if eq .Kind "sale"}}−{{else if ge .Amount 0}}+{{end}}{{gb .Amount}} GB{{else}}free{{end}}</b><time class="muted">{{rel .At}}</time></li>{{end}}</ul>
+  {{else}}<div class="empty small">{{template "icon" "plan"}}<p>No movements yet.</p></div>{{end}}
+</section>
+{{end}}
+
+{{if and $r (eq .D.Tab "activity")}}
+<section class="card">{{template "events" .D.Feed}}<p><a class="link" href="{{u "/activity"}}?reseller={{$r.ID}}">See everything</a></p></section>
+{{end}}
+
+{{if and $r (eq .D.Tab "danger")}}
+<section class="card danger-card">
+  <h2>Delete reseller</h2>
+  <p>This deletes <b>{{$r.Username}}</b> and all of their <b>{{$r.Customers}}</b> customers from Relay and from 3X-UI. It can't be undone. No data goes anywhere: the plan is deleted with the reseller.</p>
+  <form method="post" action="{{u "/resellers/"}}{{$r.ID}}/delete">{{template "csrf" .}}{{template "confirm" dict "Class" "btn-danger" "Label" "Delete reseller and customers" "Ask" "Click again to delete everything" "Icon" "trash"}}</form>
+</section>
+{{end}}
+{{end}}

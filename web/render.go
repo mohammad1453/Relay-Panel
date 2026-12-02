@@ -1,0 +1,253 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"log"
+	"net/http"
+	"strings"
+	"time"
+
+	"relay/core"
+	"relay/store"
+)
+
+func withState(r *http.Request, st *reqState) context.Context {
+	return context.WithValue(r.Context(), ctxKey{}, st)
+}
+
+func randomToken(n int) string {
+	b := make([]byte, n)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// Page is what every template gets.
+type Page struct {
+	Title     string
+	User      *store.User
+	CSRF      string
+	Path      string
+	Base      string
+	Msg       string
+	Err       string
+	Sync      SyncInfo
+	Attention int
+	Version   string
+	Now       int64
+	D         map[string]any
+}
+
+// SyncInfo is the 3X-UI connection badge.
+type SyncInfo struct {
+	Missing int // customers missing in 3X-UI that Relay kept
+	OK      int64
+	Failing bool
+	Code    string
+}
+
+func (s *Server) loadTemplates() error {
+	s.pages = map[string]*template.Template{}
+	files, err := fs.Glob(assets, "templates/*.html")
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		name := strings.TrimPrefix(f, "templates/")
+		if name == "base.html" || strings.HasPrefix(name, "_") {
+			continue
+		}
+		t, err := template.New(name).Funcs(s.funcs()).ParseFS(assets, "templates/base.html", "templates/_ui.html", f)
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		s.pages[name] = t
+	}
+	return nil
+}
+
+// render draws a page. data becomes .D in the template.
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name, title string, data map[string]any) {
+	st := state(r)
+	p := &Page{Title: title, User: userOf(r), CSRF: st.csrf, Path: r.URL.Path, Base: s.base, Version: Version, Now: time.Now().Unix(), D: data}
+	if p.D == nil {
+		p.D = map[string]any{}
+	}
+	if m := r.URL.Query().Get("msg"); known(m) {
+		p.Msg = translate(m)
+	}
+	if e := r.URL.Query().Get("err"); e != "" {
+		p.Err = translate(e)
+	}
+	if code, ok := p.D["PageError"].(string); ok && code != "" {
+		p.Err = translate(code)
+	}
+	if p.User != nil {
+		s.st.Read(func(d *store.Data) {
+			p.Sync = SyncInfo{Missing: d.State.MissingHold, OK: d.State.SyncOK, Failing: d.State.SyncError != "" && d.State.SyncErrorAt >= d.State.SyncOK, Code: d.State.SyncError}
+			if p.User.IsAdmin() {
+				p.Attention = len(attentionItems(d))
+			}
+		})
+	}
+	t := s.pages[name]
+	if t == nil {
+		http.Error(w, "missing page "+name, 500)
+		return
+	}
+	var buf bytes.Buffer
+	if err := t.ExecuteTemplate(&buf, "base", p); err != nil {
+		log.Printf("render %s: %v", name, err)
+		http.Error(w, "page error", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	w.Write(buf.Bytes())
+}
+
+func (s *Server) funcs() template.FuncMap {
+	return template.FuncMap{
+		"u":  func(path string) string { return s.base + path },
+		"t":  translate,
+		"gb": func(b int64) string { return core.GBText(b) },
+		"date": func(unix int64) string {
+			if unix <= 0 {
+				return "—"
+			}
+			return time.Unix(unix, 0).Format("2006-01-02 15:04")
+		},
+		"rel":  relative,
+		"ms":   func(ms int64) int64 { return ms / 1000 },
+		"list": func(v ...int) []int { return v },
+		"pairs": func(v ...string) [][2]string {
+			var out [][2]string
+			for i := 0; i+1 < len(v); i += 2 {
+				out = append(out, [2]string{v[i], v[i+1]})
+			}
+			return out
+		},
+		"expiry": expiryShort,
+		"pct": func(part, whole int64) int {
+			if whole <= 0 {
+				return 0
+			}
+			p := int(part * 100 / whole)
+			if p > 100 {
+				p = 100
+			}
+			if p < 0 {
+				p = 0
+			}
+			return p
+		},
+		"has": func(list []int, v int) bool {
+			for _, x := range list {
+				if x == v {
+					return true
+				}
+			}
+			return false
+		},
+		"bold": bold,
+		"dict": func(kv ...any) map[string]any {
+			m := map[string]any{}
+			for i := 0; i+1 < len(kv); i += 2 {
+				m[fmt.Sprint(kv[i])] = kv[i+1]
+			}
+			return m
+		},
+		"add":     func(a, b int) int { return a + b },
+		"sub":     func(a, b int) int { return a - b },
+		"deref":   func(b *bool) bool { return b != nil && *b },
+		"initial": func(s string) string { return strings.ToUpper(string([]rune(s + "?")[0])) },
+		"active":  func(cur, prefix string) bool { return cur == prefix || prefix != "/" && strings.HasPrefix(cur, prefix) },
+		"plural": func(n int, one, many string) string {
+			if n == 1 {
+				return one
+			}
+			return many
+		},
+	}
+}
+
+// bold escapes text and turns **name** into <b>name</b>.
+func bold(text string) template.HTML {
+	parts := strings.Split(text, "**")
+	var b strings.Builder
+	for i, part := range parts {
+		esc := template.HTMLEscapeString(part)
+		if i%2 == 1 && i < len(parts)-1 {
+			b.WriteString("<b>" + esc + "</b>")
+		} else {
+			if i%2 == 1 {
+				b.WriteString("**")
+			}
+			b.WriteString(esc)
+		}
+	}
+	return template.HTML(b.String())
+}
+
+// relative says "5 minutes ago" or "in 3 days".
+func relative(unix int64) string {
+	if unix <= 0 {
+		return "never"
+	}
+	d := time.Now().Unix() - unix
+	future := d < 0
+	if future {
+		d = -d
+	}
+	var text string
+	switch {
+	case d < 10 && !future:
+		return "just now"
+	case d < 60:
+		text = fmt.Sprintf("%d seconds", d)
+	case d < 3600:
+		text = unit(d/60, "minute")
+	case d < 86400:
+		text = unit(d/3600, "hour")
+	case d < 86400*60:
+		text = unit(d/86400, "day")
+	default:
+		text = unit(d/(86400*30), "month")
+	}
+	if future {
+		return "in " + text
+	}
+	return text + " ago"
+}
+
+func unit(n int64, name string) string {
+	if n == 1 {
+		return "1 " + name
+	}
+	return fmt.Sprintf("%d %ss", n, name)
+}
+
+// expiryShort describes when a customer's service ends.
+func expiryShort(ms int64) string {
+	switch {
+	case ms == 0:
+		return "Never"
+	case ms < 0:
+		return fmt.Sprintf("%d days from first use", -ms/86400000)
+	}
+	left := ms/1000 - time.Now().Unix()
+	switch {
+	case left <= 0:
+		return "Expired"
+	case left < 86400:
+		return fmt.Sprintf("%d h left", max(1, left/3600))
+	case left < 2*86400:
+		return "1 day left"
+	}
+	return fmt.Sprintf("%d days left", left/86400)
+}

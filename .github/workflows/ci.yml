@@ -2,7 +2,6 @@ name: Tests
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
@@ -13,12 +12,12 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.12"
-      - name: Install dependencies
-        run: pip install -r requirements-dev.txt -c requirements.lock
-      - name: Run tests
-        run: python -m pytest -q
-      - name: Check shell scripts
-        run: for f in *.sh; do bash -n "$f"; done
+          go-version-file: go.mod
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - run: go vet ./...
+      - run: go test -race ./...
+      - name: Build
+        run: CGO_ENABLED=0 go build -trimpath -o relay .

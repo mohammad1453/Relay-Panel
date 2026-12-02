@@ -1,0 +1,72 @@
+{{define "content"}}
+{{$p := .}}
+<div class="head">
+  <div><h1>Customers</h1><p class="muted">{{.D.Total}} {{plural .D.Total "customer" "customers"}}{{if .D.Filter.Any}} match these filters{{end}}.</p></div>
+  <div class="head-actions">
+    {{if .D.AnyCustomers}}<form method="post" action="{{u "/bulk"}}">{{template "csrf" .}}<input type="hidden" name="stage" value="choose">
+      {{range $k, $v := .D.Filter.Params}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
+      <button class="btn">{{template "icon" "layers"}}<span>Change many</span></button></form>{{end}}
+    {{if .D.CanSell}}<a class="btn btn-primary" href="{{u "/customers/new"}}">{{template "icon" "plus"}}<span>New customer</span></a>{{end}}
+  </div>
+</div>
+
+<nav class="tabs" aria-label="Filter">
+  {{range .D.Views}}<a class="tab{{if eq (index . 0) $p.D.Filter.View}} on{{end}}" href="{{u "/customers"}}{{call $p.D.Query "view" (index . 0)}}">{{index . 1}}</a>{{end}}
+</nav>
+
+<form class="toolbar" method="get" action="{{u "/customers"}}">
+  {{if .D.Filter.View}}<input type="hidden" name="view" value="{{.D.Filter.View}}">{{end}}
+  <label class="search">{{template "icon" "search"}}<input name="q" value="{{.D.Filter.Q}}" placeholder="Search name or note" aria-label="Search"></label>
+  {{if .User.IsAdmin}}<select name="owner" aria-label="Reseller" data-autosubmit>
+    <option value="">All resellers</option>
+    {{range .D.Owners}}<option value="{{.ID}}"{{if eq .ID $p.D.Filter.Owner}} selected{{end}}>{{.Username}}</option>{{end}}
+  </select>{{end}}
+  <select name="inbound" aria-label="Inbound" data-autosubmit>
+    <option value="">All inbounds</option>
+    {{range .D.Inbounds}}<option value="{{.ID}}"{{if eq .ID $p.D.Filter.Inbound}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+  <select name="sort" aria-label="Sort" data-autosubmit>
+    <option value="">Newest first</option>
+    <option value="name"{{if eq .D.Filter.Sort "name"}} selected{{end}}>Name</option>
+    <option value="usage"{{if eq .D.Filter.Sort "usage"}} selected{{end}}>Most used</option>
+    <option value="limit"{{if eq .D.Filter.Sort "limit"}} selected{{end}}>Biggest limit</option>
+    <option value="expiry"{{if eq .D.Filter.Sort "expiry"}} selected{{end}}>Ending soonest</option>
+  </select>
+  <button class="btn">Search</button>
+  {{if .D.Filter.Any}}<a class="link" href="{{u "/customers"}}">Clear</a>{{end}}
+</form>
+
+{{if .D.Rows}}
+<form method="post" action="{{u "/bulk"}}" id="pick-form">
+  {{template "csrf" .}}<input type="hidden" name="stage" value="choose">
+  <div class="selection" data-selection hidden><span><b data-selected-count>0</b> selected</span><button class="btn btn-sm">{{template "icon" "layers"}}<span>Change selected</span></button><button type="button" class="btn btn-sm btn-ghost" data-clear-selection>Clear</button></div>
+  <div class="card flush">
+  <table class="table table-cards">
+    <thead><tr>
+      <th class="pick"><input type="checkbox" data-select-all aria-label="Select all on this page"></th>
+      <th>Customer</th><th>Status</th><th>Usage</th><th>Ends</th>{{if .User.IsAdmin}}<th>Reseller</th>{{end}}<th>Inbounds</th>
+    </tr></thead>
+    <tbody>{{range .D.Rows}}
+    <tr>
+      <td class="pick"><input type="checkbox" name="ids" value="{{.ID}}" aria-label="Select {{.Email}}"></td>
+      <td data-label="Customer"><a class="strong" href="{{u "/customers/"}}{{.ID}}">{{.Email}}</a>{{if and .Online .Fresh}} <span class="dot-online" title="Online"></span>{{end}}{{if .Comment}}<small class="sub">{{.Comment}}</small>{{end}}</td>
+      <td data-label="Status">{{template "tag" .}}</td>
+      <td data-label="Usage" class="usage"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Limit}} GB</span></span>{{template "bar" .Percent}}</td>
+      <td data-label="Ends"><span title="{{if gt .Expiry 0}}{{date (ms .Expiry)}}{{end}}">{{expiry .Expiry}}</span></td>
+      {{if $p.User.IsAdmin}}<td data-label="Reseller">{{if .AdminOwned}}<span class="muted">Admin</span>{{else}}<a href="{{u "/resellers/"}}{{.OwnerID}}">{{.Owner}}</a>{{end}}</td>{{end}}
+      <td data-label="Inbounds"><span class="chips">{{range .Inbounds}}<span class="chip">{{.}}</span>{{end}}</span></td>
+    </tr>{{end}}</tbody>
+  </table>
+  </div>
+</form>
+<div class="pager">
+  {{if gt .D.Page 1}}<a class="btn btn-sm" href="{{u "/customers"}}{{call .D.Query "page" (printf "%d" (add .D.Page -1))}}">Previous</a>{{end}}
+  <span class="muted">Page {{.D.Page}}</span>
+  {{if .D.HasNext}}<a class="btn btn-sm" href="{{u "/customers"}}{{call .D.Query "page" (printf "%d" (add .D.Page 1))}}">Next</a>{{end}}
+</div>
+{{else if .D.AnyCustomers}}
+<div class="card">{{template "empty" dict "Icon" "search" "Text" "No customers match these filters."}}</div>
+{{else}}
+<div class="card">{{if .D.CanSell}}{{template "empty" dict "Icon" "users" "Text" "No customers yet. Create the first one; it's ready in a few seconds." "Href" "/customers/new" "Button" "New customer"}}{{else}}{{template "empty" dict "Icon" "users" "Text" "No customers yet."}}{{end}}</div>
+{{end}}
+{{end}}

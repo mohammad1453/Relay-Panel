@@ -1,0 +1,13 @@
+{{define "content"}}
+<a class="crumb" href="{{u "/"}}">← Dashboard</a>
+<div class="head"><div><h1>Request more data</h1><p class="muted">Ask the admin to add data to your plan, and more days if you need them. You get the answer here and in Telegram.</p></div></div>
+<section class="card narrow">
+  <form method="post" class="stack">{{template "csrf" .}}
+    <label class="field"><span>How much data</span><span class="suffix"><input id="q-volume" name="volume" type="number" step="any" min="1" required value="{{.D.Volume}}"><span>GB</span></span>
+      <span class="quick">{{range (list 50 100 250 500)}}<button type="button" class="chip-btn" data-fill="q-volume" data-value="{{.}}">{{.}} GB</button>{{end}}</span></label>
+    <label class="field"><span>Extra days</span><span class="suffix"><input name="days" type="number" min="0" max="3650" value="{{.D.Days}}"><span>days</span></span><small class="hint">0 keeps the current end date.</small></label>
+    <label class="field"><span>Note <i>optional</i></span><input name="note" maxlength="500" value="{{.D.Note}}" placeholder="e.g. many new customers this month"></label>
+    <div><button class="btn btn-primary" data-busy>{{template "icon" "send"}}<span>Send request</span></button></div>
+  </form>
+</section>
+{{end}}

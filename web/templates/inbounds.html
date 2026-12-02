@@ -1,0 +1,19 @@
+{{define "content"}}
+<div class="head"><div><h1>Inbounds</h1><p class="muted">These come from 3X-UI. Ones deleted there disappear here on the next sync.</p></div></div>
+{{if .D.Rows}}
+<div class="card flush">
+<table class="table table-cards">
+  <thead><tr><th>Name</th><th>Protocol</th><th class="num">Port</th><th>Status</th><th class="num">Customers</th><th class="num">Resellers</th></tr></thead>
+  <tbody>{{range .D.Rows}}
+  <tr>
+    <td data-label="Name"><a class="strong" href="{{u "/customers"}}?inbound={{.ID}}">{{.Name}}</a><small class="sub">#{{.ID}}{{if .Network}} · {{.Network}}{{end}}</small></td>
+    <td data-label="Protocol"><span class="proto">{{.Protocol}}</span></td>
+    <td data-label="Port" class="num">{{.Port}}</td>
+    <td data-label="Status">{{if .Enabled}}<span class="tag tag-success">On</span>{{else}}<span class="tag tag-muted">Off or not supported</span>{{end}}</td>
+    <td data-label="Customers" class="num">{{.Customers}}</td>
+    <td data-label="Resellers" class="num">{{.Resellers}}</td>
+  </tr>{{end}}</tbody>
+</table>
+</div>
+{{else}}<div class="card">{{template "empty" dict "Icon" "server" "Text" "No inbounds yet. They appear after the first successful sync with 3X-UI."}}</div>{{end}}
+{{end}}

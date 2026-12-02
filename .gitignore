@@ -1,16 +1,12 @@
-.venv/
-.reference/
-__pycache__/
-.pytest_cache/
-.env
+# Build output
+/relay
+/relay-*
+/dist/
+# Local data from trying Relay
 *.db
 *.db-*
-state/
+data.json
 backups/
 *.tar.gz
-/RelayPanel.zip
-.coverage
-relay-release.tar.gz.sha256
-relay-panel-*.tar.gz.sha256
-dist/
-wheels/
+# Test data from the old version is kept on purpose
+!legacy/testdata/*

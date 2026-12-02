@@ -1,0 +1,93 @@
+{{define "content"}}
+{{$v := .D.V}}{{$p := .}}
+<a class="crumb" href="{{u "/customers"}}">← Customers</a>
+<div class="head">
+  <div><h1>{{if .D.C}}Edit {{.D.C.Email}}{{else}}New customer{{end}}</h1>
+  <p class="muted">{{if .D.AdminOwned}}Admin customer: no plan limit. Its 3X-UI group is RelayPanel.{{else if .D.C}}Change data, time or inbounds. Only extra data is taken from the plan; data you take away (and that wasn't used) goes back.{{else}}Fill in the details and press Create. The customer is ready in a few seconds.{{end}}</p></div>
+</div>
+
+<form method="post" class="form-grid" id="customer-form" novalidate>
+  {{template "csrf" .}}
+  <div class="form-main">
+    <section class="card">
+      <header class="card-head"><h2>Customer</h2></header>
+      {{if not .D.C}}
+      <label class="field"><span>Name</span>
+        <input name="email" maxlength="64" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="ali-phone" value="{{$v.Email}}"{{if eq .D.Field "email"}} aria-invalid="true"{{end}}>
+        <small class="hint">A unique name like ali-phone. Letters, numbers, dot, dash, underscore or @.</small>
+        {{if eq .D.Field "email"}}<p class="ferr">{{.Err}}</p>{{end}}
+      </label>
+      {{end}}
+      <label class="field"><span>Note <i>optional</i></span>
+        <textarea name="comment" maxlength="1000" rows="2" placeholder="e.g. Ali's phone, paid until June">{{$v.Comment}}</textarea>
+      </label>
+      <label class="switch"><input type="checkbox" name="enable"{{if $v.Enable}} checked{{end}}><span class="switch-ui"></span><span>Customer can connect</span></label>
+    </section>
+
+    <section class="card">
+      <header class="card-head"><h2>Data and time</h2></header>
+      <label class="field"><span>Data limit</span>
+        <span class="suffix"><input id="volume" name="volume" type="number" inputmode="decimal" min="0.01" step="0.01" required value="{{$v.Volume}}"
+          data-left="{{if not .D.AdminOwned}}{{gb .D.Left}}{{end}}" data-current="{{if .D.C}}{{gb .D.C.Limit}}{{else}}0{{end}}"{{if eq .D.Field "volume"}} aria-invalid="true"{{end}}><span>GB</span></span>
+        <span class="quick">{{range (list 10 20 50 100)}}<button type="button" class="chip-btn" data-fill="volume" data-value="{{.}}">{{.}} GB</button>{{end}}</span>
+        {{if eq .D.Field "volume"}}<p class="ferr">{{.Err}}</p>{{end}}
+        <p class="ferr" id="quota-warn" hidden>Not enough data left in the plan for this.</p>
+      </label>
+      <label class="switch"><input type="checkbox" name="first_use" id="first-use"{{if $v.FirstUse}} checked{{end}}><span class="switch-ui"></span><span>Count days from the first connection</span></label>
+      <div class="field" data-show-when="fixed">
+        <label for="expiry">End date</label>
+        <input id="expiry" name="expiry" type="datetime-local" value="{{$v.Expiry}}"{{if eq .D.Field "expiry"}} aria-invalid="true"{{end}}>
+        <span class="quick">{{range (list 30 60 90)}}<button type="button" class="chip-btn" data-add-days="{{.}}" data-target="expiry">+{{.}} days</button>{{end}}</span>
+      </div>
+      <div class="field" data-show-when="first-use">
+        <label for="days">Valid for</label>
+        <span class="suffix"><input id="days" name="days" type="number" min="1" max="3650" value="{{$v.Days}}"><span>days</span></span>
+        <span class="quick">{{range (list 30 60 90)}}<button type="button" class="chip-btn" data-fill="days" data-value="{{.}}">{{.}} days</button>{{end}}</span>
+      </div>
+      {{if eq .D.Field "expiry"}}<p class="ferr">{{.Err}}</p>{{end}}
+    </section>
+
+    <section class="card">
+      <header class="card-head"><h2>Inbounds</h2></header>
+      <p class="muted">{{if .D.Single}}Pick one inbound (your 3X-UI allows one per customer).{{else}}Pick one or more. They must all use the same protocol.{{end}}</p>
+      {{if eq .D.Field "inbounds"}}<p class="ferr">{{.Err}}</p>{{end}}
+      <div class="choices" data-inbounds>
+        {{range .D.Choices}}
+        <label class="choice{{if not .Enabled}} choice-off{{end}}">
+          <input type="{{if $p.D.Single}}radio{{else}}checkbox{{end}}" name="inbounds" value="{{.ID}}" data-protocol="{{.Protocol}}"{{if has $v.Inbounds .ID}} checked{{end}}>
+          <span class="choice-body"><b>{{.Name}}</b><small><span class="proto">{{.Protocol}}</span> port {{.Port}}{{if not .Enabled}} · off in 3X-UI{{end}}</small></span>
+          <span class="choice-tick">{{template "icon" "check"}}</span>
+        </label>
+        {{else}}<div class="empty small">{{template "icon" "server"}}<p>No inbounds are available. The admin needs to allow one.</p></div>{{end}}
+      </div>
+    </section>
+
+    <details class="card more"{{if or $v.UUID $v.SubID $v.Credential}} open{{end}}>
+      <summary><b>Advanced</b> <span class="muted">{{if .D.C}}Leave empty to keep the current values.{{else}}Leave empty and Relay makes these for you.{{end}}</span></summary>
+      <div class="grid-3">
+        <label class="field"><span>UUID</span><input name="uuid" autocomplete="off" spellcheck="false" value="{{$v.UUID}}"></label>
+        <label class="field"><span>Subscription ID</span><input name="sub_id" autocomplete="off" spellcheck="false" value="{{$v.SubID}}"></label>
+        <label class="field"><span>Password</span><input name="credential" maxlength="128" autocomplete="off" spellcheck="false" value="{{$v.Credential}}"></label>
+      </div>
+    </details>
+  </div>
+
+  <aside class="form-side">
+    <section class="card sticky">
+      <h2>Summary</h2>
+      <dl class="kv">
+        {{if .D.AdminOwned}}
+        <div><dt>Owner</dt><dd>Admin (no plan)</dd></div>
+        {{else}}
+        <div><dt>Left in plan</dt><dd><b>{{gb .D.Left}} GB</b></dd></div>
+        <div><dt>{{if .D.C}}Extra data needed{{else}}This customer{{end}}</dt><dd><b id="cost">—</b></dd></div>
+        <div><dt>Left after this</dt><dd><b id="after">—</b></dd></div>
+        <div><dt>Plan ends</dt><dd>{{date .D.PlanEnds}}</dd></div>
+        {{end}}
+      </dl>
+      <button class="btn btn-primary btn-block" data-busy>{{template "icon" "check"}}<span>{{if .D.C}}Save changes{{else}}Create customer{{end}}</span></button>
+      <a class="btn btn-ghost btn-block" href="{{if .D.C}}{{u "/customers/"}}{{.D.C.ID}}{{else}}{{u "/customers"}}{{end}}">Cancel</a>
+    </section>
+  </aside>
+</form>
+{{end}}

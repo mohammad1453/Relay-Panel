@@ -1,156 +1,114 @@
 # Relay — reseller panel for 3X-UI
 
-[![Release](https://img.shields.io/github/v/release/mohammad1453/Relay-Panel?label=release)](https://github.com/mohammad1453/Relay-Panel/releases)
 [![Tests](https://github.com/mohammad1453/Relay-Panel/actions/workflows/ci.yml/badge.svg)](https://github.com/mohammad1453/Relay-Panel/actions/workflows/ci.yml)
 
-Relay adds **resellers** to [3X-UI](https://github.com/MHSanaei/3x-ui). You give each reseller a plan (for example 500 GB until the end of the month) and a set of inbounds. They sign in to their own panel and create, edit and delete customers. Every sale is taken from their plan. 3X-UI keeps doing the VPN work; Relay never changes your inbounds or 3X-UI settings.
+Relay adds **resellers** to [3X-UI](https://github.com/MHSanaei/3x-ui). You give each reseller a plan (for example 500 GB until the end of the month) and the inbounds they may use. They sign in to their own panel and create, edit and delete customers; every sale comes out of their plan. 3X-UI keeps doing the VPN work.
+
+Relay is **one program** and keeps everything in **one data file**. No Python, no database server, no web server to set up.
 
 ![Admin dashboard](docs/screenshots/admin-dashboard.png)
 
 ## Features
 
-- **Resellers with plans:** data size, end date and allowed inbounds per reseller. Renew, change or suspend at any time.
-- **Customers:** create in a few clicks with data limit, fixed date or "days from first connection", note, and one or more inbounds. Subscription link and per-inbound config links with copy buttons.
-- **Stays in sync with 3X-UI** every 30 seconds: usage, online status and expiry. Inbounds or customers deleted in 3X-UI disappear from Relay too.
-- **Change many customers at once:** add, remove or move inbounds (or turn customers on/off) for selected customers or a whole filtered list, with a preview before anything changes.
-- **Settings page:** set your subscription address once (e.g. `https://sub.example.com/i/`); every customer gets their own link.
-- **3X-UI wins:** change a customer directly in 3X-UI and Relay copies it right away, free for the reseller. You and the reseller are told what changed, and you can undo it for 7 days. Prefer to approve each change? Choose **Ask me first** in Settings.
-- **Needs attention** page for the admin: anything Relay could not finish, explained in plain words with the right buttons.
-- **Telegram bot:** alerts for the admin and each reseller, with buttons to approve requests, accept 3X-UI changes, turn customers on or off and more. See [docs/TELEGRAM.md](docs/TELEGRAM.md).
-- **Requests for more data:** resellers ask from their dashboard or the bot; the admin approves or declines with one click.
-- **Readable activity log** for admins and resellers ("You created customer ali-phone", "Inbound VMess WS was deleted in 3X-UI").
-- **Safe accounting:** quota is held while 3X-UI confirms a change and only counted once it is verified.
-- Dark and light theme, works on phones, English interface.
+- **Resellers with one plan each:** data to sell, end date, allowed inbounds. Renew, change, suspend.
+- **Customers:** data limit, fixed end date or "days from the first connection", note, one or more inbounds. Subscription link and per-inbound links with copy buttons.
+- **Fair refunds:** when a customer whose service is still running is deleted (by the reseller or the admin), the data it did not use goes back to the reseller's plan. Expired customers give nothing back. Lowering a customer's limit gives back the unused part too.
+- **Stays in step with 3X-UI** every 30 seconds: usage, online status, end dates. Customers or inbounds deleted in 3X-UI disappear from Relay too.
+- **3X-UI wins** (or **Ask me first**): change a customer directly in 3X-UI and Relay copies it, free for the reseller, with Undo for 7 days.
+- **Change many customers at once:** add, remove or move inbounds, or turn customers on or off, with a preview first.
+- **Requests for more data** from resellers, approved with one click.
+- **Telegram bot** for the admin and resellers: alerts with buttons, commands, a daily report, and a **daily backup file** sent to the admin.
+- **Needs attention** page, readable **activity log**, light and dark theme, works on phones.
 
-<p align="center"><img src="docs/screenshots/customers-mobile.png" width="300" alt="Customers on a phone"></p>
-
-## Requirements
-
-- A VPS with **Debian 12/13** or **Ubuntu 22.04 / 24.04 / 26.04**, x86_64 or arm64, with root access.
-- **3X-UI, any version from 2.x to the newest 3.x.** Relay detects which API your panel has; on 3.1 and newer every feature works, on 2.x/3.0 each customer gets one inbound. See [3X-UI compatibility](docs/API.md).
-- A 3X-UI admin **API token** (recommended), or the 3X-UI admin username and password (without 2FA).
+<p align="center"><img src="docs/screenshots/customers-phone.png" width="300" alt="Customers on a phone"></p>
 
 ## Install
 
-Run this on the VPS as root:
+On the server, as root:
 
 ```bash
 bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh)
 ```
 
-It downloads the latest [release](https://github.com/mohammad1453/Relay-Panel/releases), checks its SHA-256, and starts the installer. Use the `bash <(curl ...)` form shown above (not `curl ... | bash`), because the installer asks you questions:
-
-| Question | What to enter |
-|---|---|
-| Application URL | The address you will open Relay at, e.g. `https://relay.example.com` (see the options below) |
-| 3X-UI panel address | The 3X-UI address **including its web path**, e.g. `http://127.0.0.1:2053/your-web-path/` — see the note below |
-| Original panel SQLite paths | Where 3X-UI keeps its database, usually `/etc/x-ui/x-ui.db` |
-| Public subscription base URL | Your subscription address without the customer ID, e.g. `https://sub.example.com/i/`. Leave empty to hide subscription links |
-| Master admin API token | An admin API token created in 3X-UI's settings. Leave empty to use the 3X-UI username and password instead |
-| Administrator username / password | The first Relay admin account. You change the password at first sign-in |
-
-### Relay and 3X-UI on the same VPS (most common)
-
-When both run on the same server, Relay should talk to 3X-UI over **127.0.0.1** instead of the public IP:
-
-```text
-✅  http://127.0.0.1:2052/x-ui/
-❌  http://203.0.113.5:2052/x-ui/
-```
-
-Relay only allows plain `http://` to 3X-UI on 127.0.0.1, because nothing leaves the server there. From version 1.0.0, **the installer does this for you**: if you type the public IP address of this VPS, it switches to `127.0.0.1` with the same port and path, and keeps the public address for the customer links. If you already have Relay installed and see the error *"XUI_URL requires HTTPS"*, change `XUI_URL` in `/etc/3xui-reseller/app.env` to `http://127.0.0.1:PORT/WEB-PATH/` and run `sudo systemctl restart xui-reseller`.
-
-If 3X-UI runs on **another** server, use its `https://` address.
-
-### Ways to open the panel
+Or copy the `relay` program to the server yourself and run it:
 
 ```bash
-# Recommended: your own domain with HTTPS through an existing Nginx and certificate
-bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh) \
-  --origin https://relay.example.com --domain relay.example.com \
-  --tls-cert /path/to/fullchain.pem --tls-key /path/to/privkey.pem
-
-# Like 3X-UI: http://VPS_IP:PORT/secret-path/ (plain HTTP; limit access with your firewall)
-bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh) \
-  --public-http --origin http://VPS_IP:8095/relay-secret/ --port 8095
-
-# Private: only through an SSH tunnel
-bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh) \
-  --tunnel-http --origin http://localhost:8095 --port 8095
+chmod +x relay && ./relay install
 ```
 
-To install a specific version, add `--version v1.0.0`. If the server cannot reach GitHub or pypi.org directly (for example in Iran), add `--proxy http://127.0.0.1:10808`; see [Installing behind a proxy](docs/INSTALL.en.md#installing-behind-a-proxy). Full details: [installation guide](docs/INSTALL.en.md).
+The installer asks a few questions: the panel port, a secret web path, the server's IP, optional HTTPS certificate files, the 3X-UI address with its API token (or username and password), the subscription address, and the admin account. It tests the 3X-UI connection, opens the port in ufw if ufw is on, and prints the address to open, for example `http://203.0.113.5:2096/k3j9X2p/`.
 
-## Update
+Requirements: a Linux server with systemd (Debian or Ubuntu), x86_64 or arm64, and 3X-UI 2.x or newer. On 3X-UI 3.1 and newer every feature works; on 2.x and 3.0 each customer gets one inbound.
 
-Run the same command again. If Relay is already installed it **updates** instead: it makes a backup, installs the new version, upgrades the database and checks that Relay starts. If anything fails it rolls back by itself. Your resellers, customers and settings are kept.
+## Move to another server (or from the old Relay)
 
-```bash
-bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh)
-```
+All of Relay is one file. To move it:
 
-After updating from 0.1.0, read [docs/UPGRADE.md](docs/UPGRADE.md) for the two new settings.
+1. On the old server make a backup:
+   - **This version:** `relay backup` (or *Settings → Download backup*, or the daily file the Telegram bot sends you).
+   - **The old Python Relay (1.x):** `sudo bash /opt/3xui-reseller/backup.sh`. It writes `/var/backups/3xui-reseller/relay-….tar.gz`. Its `/var/lib/3xui-reseller/app.db` works too.
+2. Copy that file and the `relay` program to the new server.
+3. On the new server: `./relay install --restore relay-backup-….json` (or the `.tar.gz`, `.json.gz` or `app.db`).
+
+Resellers, plans, customers, requests, Telegram links and passwords come along. The installer asks for the 3X-UI address again, since it usually changes with the server. After the move, remove the old Relay from the old server with `relay uninstall-old` (old version) or `relay uninstall` (this version).
+
+If Relay finds that most customers are missing in 3X-UI (usually because it is connected to the wrong 3X-UI), it keeps them and asks you instead of removing them.
 
 ## Everyday commands
 
 ```bash
-sudo bash /opt/3xui-reseller/status.sh      # version, service status and 3X-UI connection check
-sudo bash /opt/3xui-reseller/backup.sh      # backup to /var/backups/3xui-reseller/
-sudo bash /opt/3xui-reseller/restore.sh --archive /var/backups/3xui-reseller/relay-....tar.gz
-sudo systemctl restart xui-reseller         # restart Relay (3X-UI is not touched)
-sudo journalctl -u xui-reseller -n 100      # logs
+relay status                 # running? where to open it? last sync
+relay update                 # download and install the newest version (rolls back if it fails)
+relay backup                 # save all data to /root/relay-backup-<date>.json
+relay restore FILE           # put a backup back
+relay reset-password [USER]  # forgotten password
+relay uninstall              # remove Relay completely (asks to save a backup first)
+journalctl -u relay -n 100   # logs
 ```
 
-Forgot the admin password:
+Running a newer `relay` program with `./relay install` also updates an existing installation.
 
-```bash
-cd /opt/3xui-reseller && sudo -u xui-reseller .venv/bin/python -m reseller.manage reset-password --env /etc/3xui-reseller/app.env
-```
-
-## Uninstall
-
-```bash
-bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh) --uninstall
-```
-
-This removes the Relay program and service but keeps its database, settings and backups. Add `--purge-data` to delete those too. 3X-UI and its clients are never touched.
-
-## Versions
-
-Relay uses [semantic versioning](https://semver.org/). The current version is shown at the bottom of the sidebar and on the sign-in page. See the [changelog](CHANGELOG.md) for what changed in each version, and [docs/RELEASING.md](docs/RELEASING.md) for how releases are made.
-
-## Documentation
-
-- [Installation guide](docs/INSTALL.en.md) · [راهنمای نصب فارسی](docs/INSTALL.fa.md) (installation only; the panel is in English)
-- [Upgrading from 0.1.0](docs/UPGRADE.md)
-- [Telegram bot](docs/TELEGRAM.md)
-- [How Relay works and recovers](docs/ARCHITECTURE.md)
-- [3X-UI compatibility and API](docs/API.md)
-- [Security and known limits](docs/VERIFICATION.md)
-
-## Development
-
-Python 3.10 or newer.
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt -c requirements.lock
-.venv/bin/python -m pytest -q
-.venv/bin/python tools/preview_fixture.py   # demo panel with test data on http://127.0.0.1:8095
-```
-
-Demo logins: `review-admin` and `review-reseller`, password `A-long-test-password!`.
-
-Project layout:
+## What Relay puts on a server
 
 | Path | What it is |
 |---|---|
-| `reseller/domain.py` | Plans, customers, quota accounting and sync with 3X-UI |
-| `reseller/xui.py` | 3X-UI connection (detects client API or classic API) |
-| `reseller/web.py`, `templates/`, `static/` | Web panel |
-| `reseller/telegram.py` | Telegram bot: alerts, commands and buttons |
-| `reseller/activity.py` | Turns logs into readable sentences |
-| `reseller/security.py` | Passwords, sessions, rate limits |
-| `deploy/ops.py` | Install, update, backup, restore, uninstall |
-| `install-online.sh` | Online installer used by the command above |
-| `tests/` | Automated tests (no real 3X-UI needed) |
+| `/usr/local/bin/relay` | the program |
+| `/var/lib/relay/data.json` | all data and settings |
+| `/var/lib/relay/backups/` | daily backups, the last 7 days |
+| `/etc/systemd/system/relay.service` | the service |
+| user `relay` | the service runs as this user, not root |
+| one ufw rule | only if ufw was on during install |
+
+`relay uninstall` removes all of it. 3X-UI is never touched.
+
+## Telegram bot and daily backup
+
+1. Create a bot with **@BotFather** and paste its token in *Settings → Telegram bot*. Turn the bot on.
+2. Each person connects their own Telegram on the *Account* page.
+3. Choose the time of the daily report and of the **daily backup** (server time). The backup file goes to the admin only.
+
+The backup file contains password hashes, customer keys and the 3X-UI and bot tokens. Keep your Telegram account safe.
+
+## Development
+
+Go 1.24 or newer.
+
+```bash
+go test ./...                 # all tests (a fake 3X-UI is built in)
+go run . demo                 # demo panel with sample data on http://127.0.0.1:8095
+```
+
+Demo sign-ins: `admin` and `ali-shop`, password `A-long-test-password!`.
+
+| Folder | What it is |
+|---|---|
+| `store/` | the data file: types, safe saving |
+| `xui/` | talking to 3X-UI (client API and classic API) |
+| `core/` | the rules: plans, customers, refunds, sync with 3X-UI |
+| `web/` | the panel: pages, sign-in, templates, CSS |
+| `bot/` | the Telegram bot |
+| `ops/` | install, update, backup, uninstall |
+| `legacy/` | import from the old Python version |
+| `main.go` | the commands |
+
+Releases: put the new version in `VERSION` and push to `main`; GitHub Actions tests, builds `relay-linux-amd64` and `relay-linux-arm64`, and publishes them.

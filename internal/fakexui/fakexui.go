@@ -1,0 +1,202 @@
+// Package fakexui is a small in-memory 3X-UI (client API, 3.1+) for tests and
+// the demo. It never connects to a real panel.
+package fakexui
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+)
+
+// Panel is a fake 3X-UI. Change Mode to make it misbehave:
+// "unavailable" (no answer), "drop" (writes lost before they apply),
+// "timeout" (writes apply but the answer is lost).
+type Panel struct {
+	mu       sync.Mutex
+	Clients  map[string]map[string]any
+	Inbounds []map[string]any
+	Online   []string
+	Mode     string
+	Calls    []string
+	count    int
+}
+
+// New makes a panel with a few inbounds.
+func New() *Panel {
+	p := &Panel{Clients: map[string]map[string]any{}}
+	for i, proto := range []string{"vless", "vless", "trojan", "vmess", "shadowsocks", "hysteria"} {
+		id := i + 1
+		p.Inbounds = append(p.Inbounds, map[string]any{"id": float64(id), "remark": fmt.Sprintf("Inbound %d", id), "protocol": proto,
+			"port": float64(440 + id), "enable": true, "settings": map[string]any{"clients": []any{}},
+			"streamSettings": map[string]any{"network": "ws", "wsSettings": map[string]any{"path": fmt.Sprintf("/p%d", id)}}})
+	}
+	return p
+}
+
+// SetUsage sets a client's traffic.
+func (p *Panel) SetUsage(email string, used int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c := p.Clients[email]; c != nil {
+		c["traffic"] = map[string]any{"up": float64(0), "down": float64(used), "total": c["totalGB"]}
+	}
+}
+
+// Edit changes a client directly, as an admin would in 3X-UI.
+func (p *Panel) Edit(email string, fields map[string]any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if c := p.Clients[email]; c != nil {
+		for k, v := range fields {
+			c[k] = v
+		}
+	}
+}
+
+// Remove deletes a client directly in 3X-UI.
+func (p *Panel) Remove(email string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.Clients, email)
+}
+
+// Client returns a copy of one client, or nil.
+func (p *Panel) Client(email string) map[string]any {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	c := p.Clients[email]
+	if c == nil {
+		return nil
+	}
+	return clone(c)
+}
+
+func clone(m map[string]any) map[string]any {
+	raw, _ := json.Marshal(m)
+	out := map[string]any{}
+	json.Unmarshal(raw, &out)
+	return out
+}
+
+func reply(obj any, ok bool) *http.Response {
+	raw, _ := json.Marshal(map[string]any{"success": ok, "msg": "", "obj": obj})
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw)), Header: http.Header{"Content-Type": {"application/json"}}}
+}
+
+var errNetwork = errors.New("fake network error")
+
+// RoundTrip answers one request like 3X-UI would.
+func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, path, _ := strings.Cut(r.URL.Path, "/panel/api/")
+	p.Calls = append(p.Calls, r.Method+" "+path)
+	if p.Mode == "unavailable" {
+		return nil, errNetwork
+	}
+	switch {
+	case path == "server/status":
+		return reply(map[string]any{"panelVersion": "3.11.0"}, true), nil
+	case path == "inbounds/list":
+		return reply(p.Inbounds, true), nil
+	case path == "clients/list":
+		list := []any{}
+		for _, c := range p.Clients {
+			list = append(list, clone(c))
+		}
+		return reply(list, true), nil
+	case path == "clients/onlines":
+		return reply(p.Online, true), nil
+	case strings.HasPrefix(path, "clients/links/"):
+		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/links/"))
+		c := p.Clients[email]
+		if c == nil {
+			return reply(nil, false), nil
+		}
+		var links []string
+		for _, id := range c["inboundIds"].([]any) {
+			links = append(links, fmt.Sprintf("vless://%v@example.invalid:%d?type=ws&path=%%2Fp%d#%s", c["uuid"], 440+int(id.(float64)), int(id.(float64)), email))
+		}
+		links = append(links, "https://sub.example.invalid/sub/"+fmt.Sprint(c["subId"]))
+		return reply(links, true), nil
+	}
+	if p.Mode == "drop" {
+		return nil, errNetwork
+	}
+	var body map[string]any
+	if r.Body != nil {
+		raw, _ := io.ReadAll(r.Body)
+		json.Unmarshal(raw, &body)
+	}
+	switch {
+	case path == "clients/add":
+		client := body["client"].(map[string]any)
+		email := client["email"].(string)
+		if p.Clients[email] != nil {
+			return reply(nil, false), nil
+		}
+		p.count++
+		rec := clone(client)
+		rec["id"] = float64(p.count)
+		rec["uuid"] = client["id"]
+		if pw, _ := rec["password"].(string); pw == "" {
+			rec["password"] = "generated-" + email
+		}
+		rec["inboundIds"] = body["inboundIds"]
+		rec["traffic"] = map[string]any{"up": float64(0), "down": float64(0), "total": client["totalGB"]}
+		p.Clients[email] = rec
+	case strings.HasPrefix(path, "clients/update/"):
+		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/update/"))
+		rec := p.Clients[email]
+		if rec == nil {
+			return reply(nil, false), nil
+		}
+		for k, v := range body {
+			if k == "id" {
+				rec["uuid"] = v
+				continue
+			}
+			rec[k] = v
+		}
+	case strings.HasPrefix(path, "clients/del/"):
+		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/del/"))
+		delete(p.Clients, email)
+	case strings.HasSuffix(path, "/attach") || strings.HasSuffix(path, "/detach"):
+		parts := strings.Split(path, "/")
+		email, _ := url.PathUnescape(parts[1])
+		rec := p.Clients[email]
+		if rec == nil {
+			return reply(nil, false), nil
+		}
+		ids := rec["inboundIds"].([]any)
+		change := body["inboundIds"].([]any)
+		if parts[2] == "attach" {
+			ids = append(ids, change...)
+		} else {
+			var keep []any
+			for _, id := range ids {
+				drop := false
+				for _, x := range change {
+					drop = drop || x == id
+				}
+				if !drop {
+					keep = append(keep, id)
+				}
+			}
+			ids = keep
+		}
+		rec["inboundIds"] = ids
+	default:
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}
+	if p.Mode == "timeout" {
+		return nil, errNetwork
+	}
+	return reply(nil, true), nil
+}

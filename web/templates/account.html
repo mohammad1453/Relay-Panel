@@ -1,0 +1,37 @@
+{{define "content"}}
+<div class="head"><div><h1>Account</h1><p class="muted">Signed in as <b>{{.User.Username}}</b>.</p></div></div>
+<div class="grid-2">
+<section class="card">
+  <header class="card-head"><h2>Change password</h2></header>
+  {{if .User.MustChange}}<div class="callout callout-info">{{template "icon" "user"}}<div>Please choose your own password before you continue.</div></div>{{end}}
+  <form method="post" action="{{u "/account/password"}}" class="stack">{{template "csrf" .}}
+    <label class="field"><span>Current password</span><input name="current_password" type="password" autocomplete="current-password" required{{if eq .D.Field "wrong_password"}} aria-invalid="true"{{end}}></label>
+    <label class="field"><span>New password</span><input name="new_password" type="password" autocomplete="new-password" minlength="12" required{{if eq .D.Field "password_policy"}} aria-invalid="true"{{end}}><small class="hint">At least 12 characters. Other devices are signed out.</small></label>
+    <div><button class="btn btn-primary" data-busy>Change password</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <header class="card-head"><h2>Telegram</h2>{{if .User.Telegram}}<span class="tag tag-success">Connected</span>{{end}}</header>
+  {{if not .D.BotOn}}
+  <p class="muted">The Telegram bot is off.{{if .User.IsAdmin}} Turn it on in <a href="{{u "/settings"}}">Settings</a>.{{else}} The admin can turn it on.{{end}}</p>
+  {{else if .User.Telegram}}
+  <p class="muted">Connected to <b>{{.User.Telegram.Name}}</b>. Pick what you want to hear about:</p>
+  <form method="post" action="{{u "/account/telegram/prefs"}}" class="stack">{{template "csrf" .}}
+    {{range .D.Prefs}}<label class="switch"><input type="checkbox" name="pref" value="{{.Key}}"{{if .On}} checked{{end}}><span class="switch-ui"></span><span>{{.Label}}</span></label>{{end}}
+    <div class="row"><button class="btn btn-primary" data-busy>Save</button></div>
+  </form>
+  <form method="post" action="{{u "/account/telegram/unlink"}}">{{template "csrf" .}}{{template "confirm" dict "Class" "btn-ghost btn-sm" "Label" "Disconnect Telegram" "Ask" "Click again to disconnect"}}</form>
+  {{else if .D.Code}}
+  <ol class="steps">
+    <li>Open <a href="https://t.me/{{.D.BotName}}?start={{.D.Code}}" target="_blank" rel="noopener">t.me/{{.D.BotName}}</a> and press <b>Start</b>,</li>
+    <li>or send the bot: <code>/start {{.D.Code}}</code></li>
+  </ol>
+  <p class="hint">The code works for 15 minutes.</p>
+  {{else}}
+  <p class="muted">Get alerts and buttons in Telegram: plans, requests, customers ending{{if .User.IsAdmin}}, a daily backup file{{end}} and more.</p>
+  <form method="post" action="{{u "/account/telegram/connect"}}">{{template "csrf" .}}<button class="btn btn-primary" data-busy>{{template "icon" "send"}}<span>Connect Telegram</span></button></form>
+  {{end}}
+</section>
+</div>
+{{end}}

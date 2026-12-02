@@ -1,0 +1,29 @@
+{{define "content"}}
+{{$p := .}}
+<div class="head">
+  <div><h1>Resellers</h1><p class="muted">Each reseller has one plan: how much data they can sell, until when, and on which inbounds.</p></div>
+  <div class="head-actions"><a class="btn btn-primary" href="{{u "/resellers/new"}}">{{template "icon" "plus"}}<span>New reseller</span></a></div>
+</div>
+<nav class="tabs">
+  {{range (pairs "" "All" "active" "Active" "ended" "Plan ended" "suspended" "Suspended")}}<a class="tab{{if eq (index . 0) $p.D.Status}} on{{end}}" href="{{u "/resellers"}}{{if index . 0}}?status={{index . 0}}{{end}}">{{index . 1}}</a>{{end}}
+</nav>
+<form class="toolbar" method="get">{{if .D.Status}}<input type="hidden" name="status" value="{{.D.Status}}">{{end}}
+  <label class="search">{{template "icon" "search"}}<input name="q" value="{{.D.Q}}" placeholder="Search name or group" aria-label="Search"></label>
+  <button class="btn">Search</button>
+</form>
+{{if .D.Rows}}
+<div class="card flush">
+<table class="table table-cards">
+  <thead><tr><th>Reseller</th><th>Plan</th><th>Ends</th><th class="num">Customers</th><th>Last sign-in</th></tr></thead>
+  <tbody>{{range .D.Rows}}
+  <tr>
+    <td data-label="Reseller"><a class="strong" href="{{u "/resellers/"}}{{.ID}}">{{.Username}}</a> {{if .Suspended}}<span class="tag tag-muted">Suspended</span>{{else if not .Active}}<span class="tag tag-danger">Plan ended</span>{{end}}<small class="sub">Group {{.Tag}}</small></td>
+    <td data-label="Plan" class="usage"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Plan.Size}} GB</span></span>{{template "bar" .Percent}}</td>
+    <td data-label="Ends">{{if .HasPlan}}<span title="{{date .Plan.Expires}}">{{rel .Plan.Expires}}</span>{{else}}—{{end}}</td>
+    <td data-label="Customers" class="num">{{.Customers}}{{if .Online}} <small class="muted">({{.Online}} online)</small>{{end}}</td>
+    <td data-label="Last sign-in"><span class="muted">{{rel .LastLogin}}</span></td>
+  </tr>{{end}}</tbody>
+</table>
+</div>
+{{else}}<div class="card">{{template "empty" dict "Icon" "briefcase" "Text" "No resellers here yet." "Href" "/resellers/new" "Button" "New reseller"}}</div>{{end}}
+{{end}}

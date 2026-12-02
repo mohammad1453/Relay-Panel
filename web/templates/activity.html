@@ -1,0 +1,15 @@
+{{define "content"}}
+{{$p := .}}
+<div class="head"><div><h1>Activity</h1><p class="muted">Everything that happened, newest first.</p></div></div>
+<form class="toolbar" method="get">
+  <select name="type" aria-label="Kind" data-autosubmit>{{range .D.Categories}}<option value="{{index . 0}}"{{if eq (index . 0) $p.D.Type}} selected{{end}}>{{index . 1}}</option>{{end}}</select>
+  {{if .User.IsAdmin}}<select name="reseller" aria-label="Reseller" data-autosubmit><option value="">All resellers</option>{{range .D.Resellers}}<option value="{{.ID}}"{{if eq .ID $p.D.Reseller}} selected{{end}}>{{.Username}}</option>{{end}}</select>{{end}}
+  <noscript><button class="btn">Show</button></noscript>
+</form>
+<section class="card">{{template "events" .D.Feed}}</section>
+<div class="pager">
+  {{if gt .D.Page 1}}<a class="btn btn-sm" href="?type={{.D.Type}}&reseller={{if .D.Reseller}}{{.D.Reseller}}{{end}}&page={{add .D.Page -1}}">Newer</a>{{end}}
+  <span class="muted">Page {{.D.Page}}</span>
+  {{if .D.HasNext}}<a class="btn btn-sm" href="?type={{.D.Type}}&reseller={{if .D.Reseller}}{{.D.Reseller}}{{end}}&page={{add .D.Page 1}}">Older</a>{{end}}
+</div>
+{{end}}

@@ -1,0 +1,24 @@
+{{define "content"}}
+{{$c := .D.C}}
+<a class="crumb" href="{{u "/customers/"}}{{$c.ID}}">← {{$c.Email}}</a>
+<div class="head"><div><h1>Links for {{$c.Email}}</h1><p class="muted">Send one of these to the customer.</p></div></div>
+
+<section class="card">
+  <header class="card-head"><h2>Subscription link</h2></header>
+  {{if $c.SubLink}}
+  <p class="muted">Best choice: the customer's app keeps itself up to date with it.</p>
+  <div class="copy-row"><input readonly id="sub" value="{{$c.SubLink}}" dir="ltr" aria-label="Subscription link"><button type="button" class="btn" data-copy="sub">{{template "icon" "copy"}}<span>Copy</span></button></div>
+  {{else}}<p class="muted">No subscription address is set yet.{{if .User.IsAdmin}} Add it in <a href="{{u "/settings"}}">Settings</a>.{{else}} The admin can add it in Settings.{{end}}</p>{{end}}
+</section>
+
+<section class="card">
+  <header class="card-head"><h2>Single configs</h2></header>
+  <p class="muted">One link per inbound, for apps without subscription support.</p>
+  {{range $i, $l := .D.Links}}
+  <div class="link-item">
+    <div class="link-head"><b>{{$l.Title}}</b>{{if $l.Server}}<small class="muted">{{$l.Server}}</small>{{end}}</div>
+    <div class="copy-row"><input readonly id="l{{$i}}" value="{{$l.URI}}" dir="ltr" aria-label="{{$l.Title}}"><button type="button" class="btn" data-copy="l{{$i}}">{{template "icon" "copy"}}<span>Copy</span></button></div>
+  </div>
+  {{else}}<div class="empty small">{{template "icon" "link"}}<p>No single links. They appear once 3X-UI confirms the customer (3X-UI 3.1 or newer).</p></div>{{end}}
+</section>
+{{end}}

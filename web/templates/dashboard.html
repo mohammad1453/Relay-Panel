@@ -1,0 +1,101 @@
+{{define "content"}}
+{{if .User.IsAdmin}}
+<div class="head">
+  <div><h1>Hello, {{.User.Username}}</h1><p class="muted">Here is what's happening across your resellers.</p></div>
+  <div class="head-actions">
+    <a class="btn" href="{{u "/customers/new"}}">{{template "icon" "plus"}}<span>New customer</span></a>
+    <a class="btn btn-primary" href="{{u "/resellers/new"}}">{{template "icon" "plus"}}<span>New reseller</span></a>
+  </div>
+</div>
+
+<div class="stats">
+  <a class="stat" href="{{u "/resellers"}}"><small>Resellers</small><b>{{.D.ResellerCount}}</b></a>
+  <a class="stat" href="{{u "/customers"}}"><small>Customers</small><b>{{.D.Customers}}</b><span class="stat-sub">{{.D.Enabled}} on</span></a>
+  <a class="stat" href="{{u "/customers?view=online"}}"><small>Online now</small><b>{{.D.Online}}</b></a>
+  <a class="stat{{if .D.Attention}} stat-alert{{end}}" href="{{u "/attention"}}"><small>Needs attention</small><b>{{.D.Attention}}</b></a>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <header class="card-head"><h2>Resellers</h2><a class="link" href="{{u "/resellers"}}">See all</a></header>
+    {{if .D.Resellers}}
+    <table class="table">
+      <thead><tr><th>Reseller</th><th>Plan</th><th class="num">Customers</th></tr></thead>
+      <tbody>{{range .D.Resellers}}
+      <tr>
+        <td data-label="Reseller"><a class="strong" href="{{u "/resellers/"}}{{.ID}}">{{.Username}}</a>{{if .Suspended}} <span class="tag tag-muted">Suspended</span>{{end}}</td>
+        <td data-label="Plan">{{if .Active}}<div class="plan-mini"><span>{{gb .Used}} / {{gb .Plan.Size}} GB</span><small class="muted">{{rel .Plan.Expires}}</small></div>{{template "bar" .Percent}}{{else}}<span class="tag tag-danger">Plan ended</span>{{end}}</td>
+        <td data-label="Customers" class="num">{{.Customers}}</td>
+      </tr>{{end}}</tbody>
+    </table>
+    {{else}}{{template "empty" dict "Icon" "briefcase" "Text" "No resellers yet." "Href" "/resellers/new" "Button" "Add a reseller"}}{{end}}
+  </section>
+
+  <section class="card">
+    <header class="card-head"><h2>3X-UI</h2></header>
+    <dl class="kv">
+      <div><dt>Connection</dt><dd>{{if .Sync.Failing}}<span class="tag tag-danger">Unreachable</span>{{else if .Sync.OK}}<span class="tag tag-success">Connected</span>{{else}}<span class="tag tag-muted">Waiting</span>{{end}}</dd></div>
+      <div><dt>Last sync</dt><dd>{{rel .Sync.OK}}</dd></div>
+      {{if .D.XUIVersion}}<div><dt>Version</dt><dd>{{.D.XUIVersion}}{{if eq .D.Mode "classic"}} · one inbound per customer{{end}}</dd></div>{{end}}
+      <div><dt>Inbounds</dt><dd><a href="{{u "/inbounds"}}">{{.D.Inbounds}}</a></dd></div>
+      <div><dt>Plans given (active)</dt><dd>{{gb .D.Size}} GB</dd></div>
+      <div><dt>Sold from them</dt><dd>{{gb .D.Sold}} GB</dd></div>
+      <div><dt>Last Telegram backup</dt><dd>{{if .D.BackupError}}<span class="tag tag-danger" title="{{.D.BackupError}}">Failed</span>{{else if .D.Backup}}{{.D.Backup}}{{else}}<a href="{{u "/settings"}}">Not set up</a>{{end}}</dd></div>
+    </dl>
+  </section>
+</div>
+
+<section class="card">
+  <header class="card-head"><h2>Recent activity</h2><a class="link" href="{{u "/activity"}}">See all</a></header>
+  {{template "events" .D.Feed}}
+</section>
+
+{{else}}
+{{$me := .D.Me}}
+<div class="head">
+  <div><h1>Hello, {{.User.Username}}</h1><p class="muted">Your plan and customers at a glance.</p></div>
+  <div class="head-actions">
+    <a class="btn" href="{{u "/requests/new"}}">{{template "icon" "send"}}<span>Request more data</span></a>
+    {{if $me.Active}}<a class="btn btn-primary" href="{{u "/customers/new"}}">{{template "icon" "plus"}}<span>New customer</span></a>{{end}}
+  </div>
+</div>
+
+{{with .D.LastRequest}}{{if eq .Status "pending"}}<div class="callout callout-info">{{template "icon" "clock"}}<div>Your request for <b>{{gb .Volume}} GB</b>{{if .Days}} and {{.Days}} more days{{end}} is waiting for the admin.</div></div>
+{{else if eq .Status "declined"}}<div class="callout callout-warn">{{template "icon" "alert"}}<div>Your last request for <b>{{gb .Volume}} GB</b> was declined{{if .Answer}}: “{{.Answer}}”{{end}}.</div></div>{{end}}{{end}}
+
+<section class="card plan-card">
+  {{if $me.Active}}
+  <div class="plan-top">
+    <div><small class="muted">Left to sell</small><div class="big-num">{{gb $me.Left}} <span>GB</span></div></div>
+    <div class="plan-meta"><span>{{gb $me.Used}} of {{gb $me.Plan.Size}} GB sold</span><span>Ends {{date $me.Plan.Expires}} · {{rel $me.Plan.Expires}}</span></div>
+  </div>
+  {{template "bar" $me.Percent}}
+  <p class="hint">Creating a customer takes its data from your plan. Deleting an active customer gives the unused part back.</p>
+  {{else}}
+  <div class="callout callout-danger">{{template "icon" "alert"}}<div><b>Your plan has ended.</b> New sales and changes are paused. <a href="{{u "/requests/new"}}">Ask the admin for more</a>.</div></div>
+  {{end}}
+</section>
+
+<div class="stats">
+  <a class="stat" href="{{u "/customers"}}"><small>Customers</small><b>{{$me.Customers}}</b></a>
+  <a class="stat" href="{{u "/customers?view=online"}}"><small>Online now</small><b>{{index .D.Counts "online"}}</b></a>
+  <a class="stat" href="{{u "/customers?view=expiring"}}"><small>Ending in 3 days</small><b>{{index .D.Counts "expiring"}}</b></a>
+  <a class="stat" href="{{u "/customers?view=out_of_data"}}"><small>Out of data</small><b>{{index .D.Counts "out_of_data"}}</b></a>
+</div>
+
+<div class="grid-2">
+  <section class="card">
+    <header class="card-head"><h2>Plan movements</h2></header>
+    {{if .D.Moves}}<ul class="moves">{{range .D.Moves}}
+      <li><span class="mv mv-{{.Kind}}">{{if eq .Kind "sale"}}Sold{{else if eq .Kind "refund"}}Returned{{else if eq .Kind "plan"}}New plan{{else}}Plan changed{{end}}</span>
+      <span class="mv-what">{{if .Customer}}{{.Customer}}{{else}}by {{.By}}{{end}}</span>
+      <b class="num">{{if eq .Kind "sale"}}−{{else}}+{{end}}{{gb .Amount}} GB</b><time class="muted">{{rel .At}}</time></li>{{end}}</ul>
+    {{else}}<div class="empty small">{{template "icon" "plan"}}<p>No movements yet.</p></div>{{end}}
+  </section>
+  <section class="card">
+    <header class="card-head"><h2>Recent activity</h2><a class="link" href="{{u "/activity"}}">See all</a></header>
+    {{template "events" .D.Feed}}
+  </section>
+</div>
+{{end}}
+{{end}}

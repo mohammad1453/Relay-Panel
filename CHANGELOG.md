@@ -2,9 +2,34 @@
 
 All notable changes to Relay are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Relay uses
-[Semantic Versioning](https://semver.org/): see [docs/RELEASING.md](docs/RELEASING.md).
+[Semantic Versioning](https://semver.org/). To release, put the new version in `VERSION` and push to `main`.
 
 ## [Unreleased]
+
+## [2.0.0] - 2026-12-02
+
+Relay is rewritten as one Go program with one JSON data file. Screens and rules stay the same unless listed here.
+
+### Added
+- Deleting a customer whose service is still running (by the reseller or the admin) returns the unused data to the reseller's plan. Expired customers return nothing; deleting a reseller returns nothing.
+- `relay install --restore FILE` moves Relay to a new server: it takes a backup of this version, or the old version's `relay-….tar.gz` backup or `app.db`.
+- The Telegram bot sends the admin a backup file every day at a chosen time (server time). *Settings → Download backup* and *Send backup to my Telegram now* too.
+- `relay uninstall` removes everything: service, program, data, the `relay` user and the ufw rule (it offers to save a backup first). `relay uninstall-old` removes the old Python version.
+- `relay update` downloads, checks and installs the newest release, and goes back to the old program if the new one does not start.
+- Daily local backups in `/var/lib/relay/backups` (last 7 days).
+- When most customers suddenly go missing in 3X-UI (usually: connected to the wrong 3X-UI after a move), Relay keeps them and asks the admin instead of removing them.
+- New, calmer design; tables turn into cards on phones.
+
+### Changed
+- One plan per reseller: "Start a new plan" replaces it; refunds go to it.
+- The panel serves `http(s)://IP:PORT/secret-path/` itself; HTTPS uses your certificate files. No Nginx setup.
+- Sessions live in memory: a restart signs everyone out.
+- Customers deleted in 3X-UI are removed from Relay (no "Removed" list); their history stays in the activity log.
+
+### Removed
+- Telegram proxy and custom API address (the server is outside Iran now).
+- Python, pip, virtual environment, SQLite database and the Nginx helper.
+- The old activity log is not imported; the old backup file still has it.
 
 ## [1.2.1] - 2026-11-19
 
