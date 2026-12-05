@@ -20,7 +20,10 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') document.body.classList.remove('menu-open'); });
 
   // Progress bars.
-  $$('.bar[data-p]').forEach(function (b) { var s = b.firstElementChild; if (s) s.style.width = Math.min(100, +b.dataset.p || 0) + '%'; });
+  var bars = function (root) {
+    $$('.bar[data-p]', root).forEach(function (b) { var s = b.firstElementChild; if (s) s.style.width = Math.min(100, +b.dataset.p || 0) + '%'; });
+  };
+  bars();
 
   // Close messages.
   $$('[data-dismiss]').forEach(function (b) { b.addEventListener('click', function () { b.parentElement.remove(); }); });
@@ -152,6 +155,38 @@
     };
     actions.forEach(function (r) { r.addEventListener('change', show); });
     show();
+  }
+
+  // Live pages: every 10 seconds, while the tab is visible, fetch this page
+  // again and swap in the parts marked data-live (usage, online, status).
+  // Nothing else on the page changes, so ticked boxes, typing and scroll stay.
+  // Relay answers from memory; it never asks 3X-UI because a page is open.
+  if (document.body.hasAttribute('data-live-page') && window.fetch && window.DOMParser) {
+    var busy = false, stopped = false;
+    var tick = function () {
+      if (busy || stopped || document.hidden) return;
+      busy = true;
+      fetch(location.href, { headers: { 'X-Relay-Live': '1' }, credentials: 'same-origin', cache: 'no-store' })
+        .then(function (r) {
+          if (!r.ok || r.redirected) { stopped = true; return null; } // signed out or an error: stop, the next click shows why
+          return r.text();
+        })
+        .then(function (html) {
+          if (!html) return;
+          var doc = new DOMParser().parseFromString(html, 'text/html');
+          $$('[data-live]').forEach(function (el) {
+            var fresh = doc.querySelector('[data-live="' + el.dataset.live + '"]');
+            if (fresh && fresh.innerHTML !== el.innerHTML) {
+              el.innerHTML = fresh.innerHTML;
+              bars(el);
+            }
+          });
+        })
+        .catch(function () {})
+        .then(function () { busy = false; });
+    };
+    setInterval(tick, 10000);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
   }
 
   // Pages that follow a running job reload themselves.

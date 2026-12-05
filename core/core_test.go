@@ -500,3 +500,110 @@ func hasChange(e activity.Entry, field, before, after string) bool {
 	}
 	return false
 }
+
+func (e *env) pulse() {
+	e.t.Helper()
+	if err := e.s.Pulse(); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func TestPulseReadsUsageAndOnlineInOneSmallRequest(t *testing.T) {
+	e := setup(t)
+	e.create("ali", "10")
+	e.refresh()
+	e.pulse() // learns 3X-UI's revision
+	e.panel.SetUsage("ali", gb(3))
+	e.panel.SetOnline("ali")
+	e.panel.ClearCalls()
+	e.pulse()
+	if n := e.panel.Count("GET clients/list") + e.panel.Count("GET inbounds/list"); n != 0 {
+		t.Fatalf("pulse did a full read (%d list requests)", n)
+	}
+	if e.panel.Count("GET inbounds/trafficSnapshot") != 1 {
+		t.Fatalf("calls %v", e.panel.Calls)
+	}
+	rec := e.s.Live.Client("ali")
+	if rec == nil || rec.Up+rec.Down != gb(3) || !e.s.Live.Online("ali") {
+		t.Fatalf("live record %+v online=%v", rec, e.s.Live.Online("ali"))
+	}
+	e.panel.SetOnline()
+	e.pulse()
+	if e.s.Live.Online("ali") {
+		t.Fatal("still online")
+	}
+}
+
+func TestPulseDoesFullReadWhenSomethingElseChangedInXUI(t *testing.T) {
+	e := setup(t)
+	e.create("ali", "10")
+	e.refresh()
+	e.pulse()
+	e.pulse()
+	e.panel.Edit("ali", map[string]any{"totalGB": float64(gb(40))})
+	e.panel.ClearCalls()
+	e.pulse()
+	if e.panel.Count("GET clients/list") != 1 {
+		t.Fatalf("no full read after a change: %v", e.panel.Calls)
+	}
+	if got := xui.Num(e.s.Live.Client("ali").Raw["totalGB"]); got != gb(40) {
+		t.Fatalf("limit %d", got)
+	}
+	if l := e.last("xui_change"); !hasChange(l, "Data limit", "10 GB", "40 GB") {
+		t.Fatalf("log %+v", l)
+	}
+	e.panel.ClearCalls()
+	e.pulse()
+	if e.panel.Count("GET clients/list") != 0 {
+		t.Fatal("full read repeated without a change")
+	}
+}
+
+func TestPulseOnOlderXUIUsesFullRead(t *testing.T) {
+	e := setup(t)
+	e.panel.NoSnap = true
+	e.create("ali", "10")
+	e.refresh()
+	e.panel.SetUsage("ali", gb(2))
+	e.panel.ClearCalls()
+	e.pulse()
+	e.pulse()
+	if e.panel.Count("GET clients/list") != 2 {
+		t.Fatalf("calls %v", e.panel.Calls)
+	}
+	if rec := e.s.Live.Client("ali"); rec.Up+rec.Down != gb(2) {
+		t.Fatalf("usage %d", rec.Up+rec.Down)
+	}
+}
+
+func TestPulseWhileXUIDownKeepsLastValues(t *testing.T) {
+	e := setup(t)
+	e.create("ali", "10")
+	e.refresh()
+	e.pulse()
+	e.panel.Mode = "unavailable"
+	if err := e.s.Pulse(); err == nil {
+		t.Fatal("no error")
+	}
+	if e.s.Live.Client("ali") == nil || !e.s.Live.Status().Failing {
+		t.Fatal("lost the last values or no failure shown")
+	}
+	e.panel.Mode = ""
+	e.pulse()
+	if e.s.Live.Status().Failing {
+		t.Fatal("still failing")
+	}
+}
+
+func TestPulseFallsBackWhenQuickReadBreaks(t *testing.T) {
+	e := setup(t)
+	e.create("ali", "10")
+	e.refresh()
+	e.pulse()
+	e.panel.NoSnap = true // 3X-UI now answers the quick read with "not found"
+	e.panel.SetUsage("ali", gb(4))
+	e.pulse()
+	if rec := e.s.Live.Client("ali"); rec.Up+rec.Down != gb(4) || e.s.Live.Status().Failing {
+		t.Fatalf("usage %d failing %v", rec.Up+rec.Down, e.s.Live.Status().Failing)
+	}
+}

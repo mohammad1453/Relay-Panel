@@ -12,7 +12,8 @@ Relay is rebuilt around one rule: **3X-UI is the only source of truth for custom
 
 ### Changed
 - Relay no longer keeps its own copy of each customer's settings. To change a customer it reads that one client from 3X-UI, changes only what the person changed, sends it, and reads it back. Edits can no longer be refused by Relay ("changed in 3X-UI", "still being updated"); whether a customer is online makes no difference. The only error is 3X-UI's own, shown word for word.
-- Usage, online status and end dates are read from 3X-UI every minute and kept in memory only. The data file holds accounts, plans, customer ownership and settings, and is written only when someone does something.
+- Usage and online status are read from 3X-UI every 10 seconds in one small request (3X-UI's traffic snapshot, 3.12 and newer; older versions get the full read every 10 seconds). Limits, end dates and clients added or deleted are read every minute, or right away when 3X-UI reports a change. All of it is kept in memory only.
+- Pages update by themselves every 10 seconds while open (usage, online, status, sync time), without reloading and without keeping a forgotten session alive. The data file holds accounts, plans, customer ownership and settings, and is written only when someone does something.
 - Charges and refunds follow what 3X-UI really has after a change. If 3X-UI can't be reached, nothing is charged.
 - Changes made directly in 3X-UI simply show up (free for the reseller) and are logged.
 - 3X-UI 3.12 and newer: one client is read with one small request instead of the whole list.

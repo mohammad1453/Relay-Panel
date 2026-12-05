@@ -4,12 +4,15 @@ package fakexui
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +59,7 @@ type Panel struct {
 	Mode     string
 	Refuse   string        // when set, every change is refused with this message
 	Delay    time.Duration // when set, every answer takes this long (a slow panel)
+	NoSnap   bool          // an older 3X-UI without the traffic snapshot
 	Calls    []string
 	count    int
 }
@@ -70,6 +74,33 @@ func New() *Panel {
 			"streamSettings": map[string]any{"network": "ws", "wsSettings": map[string]any{"path": fmt.Sprintf("/p%d", id)}}})
 	}
 	return p
+}
+
+// Count is how many requests went to paths starting with prefix, and forgets them.
+func (p *Panel) Count(prefix string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, c := range p.Calls {
+		if strings.HasPrefix(c, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// ClearCalls forgets the requests seen so far.
+func (p *Panel) ClearCalls() {
+	p.mu.Lock()
+	p.Calls = nil
+	p.mu.Unlock()
+}
+
+// SetOnline sets which clients are connected.
+func (p *Panel) SetOnline(emails ...string) {
+	p.mu.Lock()
+	p.Online = emails
+	p.mu.Unlock()
 }
 
 // SetDelay makes every answer take d (a slow or overloaded panel).
@@ -136,6 +167,36 @@ func replyMsg(msg string) *http.Response {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw)), Header: http.Header{"Content-Type": {"application/json"}}}
 }
 
+// snapshot mirrors 3X-UI 3.12's traffic snapshot: usage per client plus a
+// revision that changes when anything but usage changes.
+func (p *Panel) snapshot(known string) map[string]any {
+	emails := make([]string, 0, len(p.Clients))
+	for e := range p.Clients {
+		emails = append(emails, e)
+	}
+	sort.Strings(emails)
+	h := sha256.New()
+	clients := []any{}
+	for _, e := range emails {
+		c := p.Clients[e]
+		fmt.Fprintf(h, "%s|%v|%v|%v|%v\n", e, c["totalGB"], c["expiryTime"], c["enable"], c["inboundIds"])
+		up, down := float64(0), float64(0)
+		if t, ok := c["traffic"].(map[string]any); ok {
+			up, _ = t["up"].(float64)
+			down, _ = t["down"].(float64)
+		}
+		clients = append(clients, map[string]any{"id": float64(len(clients) + 1), "email": e, "up": up, "down": down,
+			"enable": c["enable"], "total": c["totalGB"], "expiryTime": c["expiryTime"]})
+	}
+	rev := hex.EncodeToString(h.Sum(nil))
+	out := map[string]any{"version": float64(1), "revision": rev, "inboundTraffic": []any{}, "clients": clients,
+		"onlineEmails": p.Online, "onlineTree": map[string]any{}, "activeInboundTree": map[string]any{}}
+	if rev != known {
+		out["structure"] = map[string]any{"inbounds": p.Inbounds, "attachments": []any{}}
+	}
+	return out
+}
+
 // RoundTrip answers one request like 3X-UI would.
 func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 	p.mu.Lock()
@@ -177,6 +238,8 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 		return reply(map[string]any{"client": rec, "inboundIds": ids, "usedTraffic": used}, true), nil
 	case path == "clients/onlines":
 		return reply(p.Online, true), nil
+	case path == "inbounds/trafficSnapshot" && !p.NoSnap:
+		return reply(p.snapshot(r.URL.Query().Get("revision")), true), nil
 	case strings.HasPrefix(path, "clients/links/"):
 		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/links/"))
 		c := p.Clients[email]

@@ -301,3 +301,50 @@ func TestCompressedPagesAndCachedFiles(t *testing.T) {
 		t.Fatalf("css headers: %v", resp.Header)
 	}
 }
+
+func TestLivePagesAreMarkedAndUpdatesDontKeepSessionsAlive(t *testing.T) {
+	s := newSite(t)
+	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	b := s.browser()
+	b.login("seller")
+	for _, p := range []string{"/", "/customers", "/customers/" + itoa(cid)} {
+		if _, body := b.get(p); !strings.Contains(body, "data-live-page") || !strings.Contains(body, `data-live="sync"`) {
+			t.Fatalf("%s is not a live page", p)
+		}
+	}
+	for _, p := range []string{"/customers/" + itoa(cid) + "/links", "/customers/" + itoa(cid) + "/edit", "/activity"} {
+		if _, body := b.get(p); strings.Contains(body, "data-live-page") {
+			t.Fatalf("%s must not update by itself", p)
+		}
+	}
+	// Usage read by the quick refresh shows up in the next live update.
+	s.svc.Pulse()
+	s.panel.SetUsage("ali-phone", 3*store.GB)
+	s.panel.SetOnline("ali-phone")
+	if err := s.svc.Pulse(); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("GET", b.base+"/customers", nil)
+	req.Header.Set("X-Relay-Live", "1")
+	resp, err := b.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(raw), `data-live="u`+itoa(cid)+`"`) || !strings.Contains(string(raw), "3 <span") || !strings.Contains(string(raw), "dot-online") {
+		t.Fatalf("live answer lacks the new usage:\n%s", raw)
+	}
+
+	ss := newSessions()
+	token, _ := ss.create(7)
+	old := time.Now().Add(-50 * time.Minute)
+	ss.m[digest(token)].seen = old
+	if ss.get(token, false) == nil || !ss.m[digest(token)].seen.Equal(old) {
+		t.Fatal("a live update kept the session alive")
+	}
+	ss.get(token, true)
+	if ss.m[digest(token)].seen.Equal(old) {
+		t.Fatal("a click did not keep the session alive")
+	}
+}

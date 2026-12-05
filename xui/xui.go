@@ -104,8 +104,9 @@ type Client struct {
 	version  string
 	removed  map[string]map[string]any // classic: last settings of clients just removed, to move them
 
-	authMu sync.Mutex  // one sign-in or API detection at a time
-	noGet  atomic.Bool // this panel has no single-client read
+	authMu sync.Mutex   // one sign-in or API detection at a time
+	noGet  atomic.Bool  // this panel has no single-client read
+	noSnap atomic.Int64 // until when (unix) to not ask for a traffic snapshot
 }
 
 // Record is a client as 3X-UI reports it.
@@ -616,6 +617,94 @@ func (c *Client) Online() ([]string, error) {
 		return nil, fail("remote_schema")
 	}
 	return out, nil
+}
+
+// Snapshot is usage and online status of every client, read in one small
+// request (3X-UI 3.12 and newer). Revision changes whenever anything other
+// than usage changes in 3X-UI: a limit, an end date, on/off, a client added,
+// deleted or moved.
+type Snapshot struct {
+	Revision string
+	Traffic  map[string][2]int64 // email -> up, down
+	Online   []string
+}
+
+// ErrNoSnapshot means this 3X-UI can't give a traffic snapshot.
+var ErrNoSnapshot = fail("remote_not_found")
+
+// Snapshot reads the traffic snapshot. Passing the last revision keeps the
+// answer small: 3X-UI then leaves out the inbound details. It returns
+// ErrNoSnapshot when this 3X-UI has no such endpoint.
+func (c *Client) Snapshot(revision string) (*Snapshot, error) {
+	mode, err := c.currentMode()
+	if err != nil {
+		return nil, err
+	}
+	if mode == ModeClassic || time.Now().Unix() < c.noSnap.Load() {
+		return nil, ErrNoSnapshot
+	}
+	path := "inbounds/trafficSnapshot?omitLastOnline=1"
+	if revision != "" {
+		path += "&revision=" + url.QueryEscape(revision)
+	}
+	raw, err := c.call("GET", path, nil, nil)
+	if err != nil {
+		switch Code(err) {
+		case "remote_not_found", "remote_rejected", "remote_schema":
+			c.noSnap.Store(time.Now().Add(30 * time.Minute).Unix()) // ask again later, in case 3X-UI is updated
+			c.mu.Lock()
+			c.mode = ModeClients // a 404 here does not mean the API changed
+			c.mu.Unlock()
+			return nil, ErrNoSnapshot
+		}
+		return nil, err
+	}
+	snap, ok := parseSnapshot(raw)
+	if !ok {
+		c.noSnap.Store(time.Now().Add(30 * time.Minute).Unix()) // an answer Relay doesn't understand: use the full list instead
+		return nil, ErrNoSnapshot
+	}
+	return snap, nil
+}
+
+func parseSnapshot(raw json.RawMessage) (*Snapshot, bool) {
+	var d struct {
+		Version  int    `json:"version"`
+		Revision string `json:"revision"`
+		Clients  []struct {
+			Email string `json:"email"`
+			Up    *int64 `json:"up"`
+			Down  *int64 `json:"down"`
+		} `json:"clients"`
+		OnlineEmails []string            `json:"onlineEmails"`
+		OnlineTree   map[string][]string `json:"onlineTree"`
+	}
+	if json.Unmarshal(raw, &d) != nil || d.Version != 1 || d.Revision == "" || d.Clients == nil {
+		return nil, false
+	}
+	snap := &Snapshot{Revision: d.Revision, Traffic: make(map[string][2]int64, len(d.Clients))}
+	for _, cl := range d.Clients {
+		if cl.Email == "" || cl.Up == nil || cl.Down == nil || *cl.Up < 0 || *cl.Down < 0 {
+			return nil, false
+		}
+		snap.Traffic[cl.Email] = [2]int64{*cl.Up, *cl.Down}
+	}
+	seen := map[string]bool{}
+	for _, e := range d.OnlineEmails {
+		if !seen[e] {
+			seen[e] = true
+			snap.Online = append(snap.Online, e)
+		}
+	}
+	for _, list := range d.OnlineTree { // with extra 3X-UI servers (nodes), online clients are listed per server
+		for _, e := range list {
+			if !seen[e] {
+				seen[e] = true
+				snap.Online = append(snap.Online, e)
+			}
+		}
+	}
+	return snap, true
 }
 
 // Links returns the share links of one client (client API only).

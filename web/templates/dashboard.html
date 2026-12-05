@@ -8,7 +8,7 @@
   </div>
 </div>
 
-<div class="stats">
+<div class="stats" data-live="stats">
   <a class="stat" href="{{u "/resellers"}}"><small>Resellers</small><b>{{.D.ResellerCount}}</b></a>
   <a class="stat" href="{{u "/customers"}}"><small>Customers</small><b>{{.D.Customers}}</b></a>
   <a class="stat" href="{{u "/customers?view=online"}}"><small>Online now</small><b>{{.D.Online}}</b></a>
@@ -21,7 +21,7 @@
     {{if .D.Resellers}}
     <table class="table">
       <thead><tr><th>Reseller</th><th>Plan</th><th class="num">Customers</th></tr></thead>
-      <tbody>{{range .D.Resellers}}
+      <tbody data-live="resellers">{{range .D.Resellers}}
       <tr>
         <td><a class="strong" href="{{u "/resellers/"}}{{.ID}}">{{.Username}}</a>{{if .Suspended}} <span class="tag tag-muted">Suspended</span>{{end}}</td>
         <td>{{if .Active}}<div class="plan-mini"><span>{{gb .Used}} / {{gb .Plan.Size}} GB</span><small class="muted">{{rel .Plan.Expires}}</small></div>{{template "bar" .Percent}}{{else}}<span class="tag tag-danger">Plan ended</span>{{end}}</td>
@@ -33,7 +33,7 @@
 
   <section class="card">
     <header class="card-head"><h2>3X-UI</h2></header>
-    <dl class="kv">
+    <dl class="kv" data-live="xui">
       <div><dt>Connection</dt><dd>{{if .D.XUI.Failing}}<span class="tag tag-danger">Unreachable</span>{{else if .D.XUI.Ready}}<span class="tag tag-success">Connected</span>{{else}}<span class="tag tag-muted">Waiting</span>{{end}}</dd></div>
       <div><dt>Last read</dt><dd>{{rel .D.XUI.OK}}</dd></div>
       {{if .D.XUI.Version}}<div><dt>Version</dt><dd>{{.D.XUI.Version}}{{if eq .D.XUI.Mode "classic"}} · one inbound per customer{{end}}</dd></div>{{end}}
@@ -62,7 +62,7 @@
 
 {{with .D.LastRequest}}{{if eq .Status "pending"}}<div class="callout callout-info">{{template "icon" "clock"}}<div>Your request for <b>{{gb .Volume}} GB</b>{{if .Days}} and {{.Days}} more days{{end}} is waiting for the admin.</div></div>{{end}}{{end}}
 
-<section class="card plan-card">
+<section class="card plan-card" data-live="plan">
   {{if $me.Active}}
   <div class="plan-top">
     <div><small class="muted">Left to sell</small><div class="big-num">{{gb $me.Left}} <span>GB</span></div></div>
@@ -75,7 +75,7 @@
   {{end}}
 </section>
 
-<div class="stats">
+<div class="stats" data-live="stats">
   <a class="stat" href="{{u "/customers"}}"><small>Customers</small><b>{{$me.Customers}}</b></a>
   <a class="stat" href="{{u "/customers?view=online"}}"><small>Online now</small><b>{{index .D.Counts "online"}}</b></a>
   <a class="stat" href="{{u "/customers?view=expiring"}}"><small>Ending in 3 days</small><b>{{index .D.Counts "expiring"}}</b></a>

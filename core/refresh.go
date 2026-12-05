@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	"relay/store"
 	"relay/xui"
@@ -20,8 +21,10 @@ type refreshState struct {
 	mu          sync.Mutex // one refresh at a time
 	seenMu      sync.Mutex
 	lastSeen    map[string]seen
-	emptyOnce   bool // the last refresh saw no clients at all
-	inboundsOff bool // the last refresh saw no inbounds at all
+	emptyOnce   bool   // the last refresh saw no clients at all
+	inboundsOff bool   // the last refresh saw no inbounds at all
+	revision    string // 3X-UI's snapshot revision at the last full read
+	fullAt      time.Time
 }
 
 // noteSeen remembers a customer's values after Relay itself changed them,
@@ -58,6 +61,77 @@ func (s *Service) swapSeen(email string, now seen) (seen, bool) {
 func (s *Service) Refresh() error {
 	s.rf.mu.Lock()
 	defer s.rf.mu.Unlock()
+	return s.refresh()
+}
+
+// SinceFull is how long ago the last full read of 3X-UI worked.
+func (s *Service) SinceFull() time.Duration {
+	s.rf.mu.Lock()
+	defer s.rf.mu.Unlock()
+	if s.rf.fullAt.IsZero() {
+		return time.Duration(1 << 62)
+	}
+	return time.Since(s.rf.fullAt)
+}
+
+// Pulse is the quick read that runs every few seconds: usage and online
+// status of every client in one small request. When 3X-UI says something
+// other than usage changed (a limit, an end date, a client added or deleted)
+// it does a full read instead. Older 3X-UI versions without the quick read
+// always get the full read.
+func (s *Service) Pulse() error {
+	s.rf.mu.Lock()
+	defer s.rf.mu.Unlock()
+	if s.rf.fullAt.IsZero() {
+		return s.refresh()
+	}
+	snap, err := s.Remote().Snapshot(s.rf.revision)
+	switch {
+	case err != nil:
+		// No quick read on this 3X-UI, or it failed: the full read decides
+		// whether 3X-UI is really unreachable.
+		return s.refresh()
+	case snap.Revision != s.rf.revision:
+		if err := s.refresh(); err != nil {
+			return err
+		}
+		s.rf.revision = snap.Revision
+		return nil
+	}
+	l := s.Live
+	l.mu.RLock()
+	blind := len(snap.Traffic) == 0 && len(l.clients) > 0
+	l.mu.RUnlock()
+	if blind {
+		return s.refresh() // a snapshot that sees none of the clients can't be trusted
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	clients := make(map[string]*xui.Record, len(l.clients))
+	for email, rec := range l.clients {
+		if t, ok := snap.Traffic[email]; ok && (!rec.HasTraffic || rec.Up != t[0] || rec.Down != t[1]) {
+			c := *rec // records are shared with readers: replace, never change in place
+			c.Up, c.Down, c.HasTraffic = t[0], t[1], true
+			rec = &c
+		}
+		clients[email] = rec
+	}
+	online := make(map[string]bool, len(snap.Online))
+	for _, e := range snap.Online {
+		online[e] = true
+	}
+	l.clients, l.online = clients, online
+	l.at, l.errCode = s.now(), ""
+	return nil
+}
+
+func (s *Service) failed(err error) {
+	s.Live.mu.Lock()
+	s.Live.errCode, s.Live.errAt = Code(err), s.now()
+	s.Live.mu.Unlock()
+}
+
+func (s *Service) refresh() error {
 	remote := s.Remote()
 	inbounds, err := remote.Inbounds()
 	if err == nil {
@@ -65,12 +139,11 @@ func (s *Service) Refresh() error {
 		if records, err = remote.ClientsWith(inbounds); err == nil {
 			online, onlineErr := remote.Online()
 			s.apply(inbounds, records, online, onlineErr == nil)
+			s.rf.fullAt = time.Now()
 			return nil
 		}
 	}
-	s.Live.mu.Lock()
-	s.Live.errCode, s.Live.errAt = Code(err), s.now()
-	s.Live.mu.Unlock()
+	s.failed(err)
 	return err
 }
 

@@ -10,7 +10,7 @@
 <script src="{{u "/static/theme.js"}}?v={{.Version}}"></script>
 <script src="{{u "/static/app.js"}}?v={{.Version}}" defer></script>
 </head>
-<body>
+<body{{if .Live}} data-live-page{{end}}>
 {{if .User}}
 <div class="app">
   <aside class="sidebar" id="sidebar">
@@ -40,9 +40,9 @@
       <button type="button" class="icon-btn menu-btn" data-open-menu aria-label="Menu" aria-controls="sidebar">{{template "icon" "menu"}}</button>
       <div class="topbar-title">{{.Title}}</div>
       <div class="topbar-end">
-        {{if .Sync.Failing}}<span class="sync bad" title="3X-UI can't be reached">3X-UI unreachable</span>
+        <span data-live="sync">{{if .Sync.Failing}}<span class="sync bad" title="3X-UI can't be reached">3X-UI unreachable</span>
         {{else if .Sync.OK}}<span class="sync ok" title="Last sync {{date .Sync.OK}}">Synced {{rel .Sync.OK}}</span>
-        {{else}}<span class="sync wait">Waiting for first sync</span>{{end}}
+        {{else}}<span class="sync wait">Waiting for first sync</span>{{end}}</span>
         <form method="post" action="{{u "/sync"}}">{{template "csrf" .}}<button class="icon-btn" title="Sync with 3X-UI now" aria-label="Sync now" data-busy>{{template "icon" "refresh"}}</button></form>
         <button type="button" class="icon-btn" data-theme-toggle title="Light or dark" aria-label="Light or dark">{{template "icon" "moon"}}</button>
       </div>

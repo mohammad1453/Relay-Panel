@@ -182,7 +182,9 @@ func (s *Server) protect(next http.Handler) http.Handler {
 
 		st := &reqState{}
 		if c, err := r.Cookie(cookieName); err == nil {
-			if sess := s.sessions.get(c.Value); sess != nil {
+			// The page's own updates don't count as activity: a forgotten open tab still signs out after an hour.
+			live := r.Method == http.MethodGet && r.Header.Get("X-Relay-Live") == "1"
+			if sess := s.sessions.get(c.Value, !live); sess != nil {
 				st.token, st.csrf = c.Value, sess.csrf
 				if sess.userID != 0 {
 					s.st.Read(func(d *store.Data) {
@@ -399,7 +401,7 @@ func expired(s *session, now time.Time) bool {
 	return now.Sub(s.created) > sessionLifetime || now.Sub(s.seen) > sessionIdle
 }
 
-func (ss *sessions) get(token string) *session {
+func (ss *sessions) get(token string, touch bool) *session {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	sess := ss.m[digest(token)]
@@ -410,7 +412,9 @@ func (ss *sessions) get(token string) *session {
 		delete(ss.m, digest(token))
 		return nil
 	}
-	sess.seen = time.Now()
+	if touch {
+		sess.seen = time.Now()
+	}
 	copy := *sess
 	return &copy
 }

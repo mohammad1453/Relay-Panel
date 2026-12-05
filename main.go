@@ -198,14 +198,22 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	return srv.Shutdown(shutdown)
 }
 
-// refreshLoop reads 3X-UI every minute (slower while 3X-UI is down). What it
-// reads is kept in memory only; nothing is written to disk unless a customer
-// or an inbound went away.
+// refreshLoop reads 3X-UI: usage and online status every 10 seconds (one
+// small request), everything else every minute or as soon as 3X-UI says
+// something changed. It slows down while 3X-UI is down. What it reads is
+// kept in memory only; nothing is written to disk unless a customer or an
+// inbound went away.
 func refreshLoop(svc *core.Service, stop <-chan struct{}) {
 	failures := 0
 	for {
-		delay := time.Minute
-		if err := svc.Refresh(); err != nil {
+		delay := 10 * time.Second
+		var err error
+		if svc.SinceFull() >= time.Minute {
+			err = svc.Refresh()
+		} else {
+			err = svc.Pulse()
+		}
+		if err != nil {
 			failures++
 			if failures == 1 || failures%20 == 0 {
 				log.Printf("reading 3X-UI failed: %s", core.Code(err))
@@ -385,5 +393,18 @@ func demo(port int) error {
 		return err
 	}
 	ln.Close()
+	go func() { // keep the demo moving: usage grows and people come and go, as on a real server
+		used := 12.0
+		for i := 0; ; i++ {
+			time.Sleep(5 * time.Second)
+			used += 0.25
+			panel.SetUsage("ali-phone", int64(used*float64(store.GB)))
+			if i%2 == 0 {
+				panel.SetOnline("ali-phone", "reza-tv")
+			} else {
+				panel.SetOnline("reza-tv")
+			}
+		}
+	}()
 	return serve(path, panel)
 }

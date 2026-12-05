@@ -54,7 +54,7 @@ Relay is **one program**, about 10 MB, that keeps its own data in **one small fi
 ## How it works
 
 ```
-                    reads every minute (in memory only)
+     usage + online every 10 s, everything every minute
    ┌────────┐      ───────────────────────────────────▶   ┌──────────┐
    │ Relay  │                                              │  3X-UI   │
    │        │      ◀───────────────────────────────────    │          │
@@ -64,7 +64,10 @@ Relay is **one program**, about 10 MB, that keeps its own data in **one small fi
       └───── activity.log   one line per action, kept 12 months
 ```
 
-- **3X-UI is the only source of truth for customers.** Relay never keeps its own copy of a customer's settings, so the two can't disagree. Usage, online status and end dates are read from 3X-UI every minute and kept in memory.
+- **3X-UI is the only source of truth for customers.** Relay never keeps its own copy of a customer's settings, so the two can't disagree. Everything Relay shows about a customer is read from 3X-UI and kept in memory only:
+  - **every 10 seconds**, usage and online status of all clients in one small request (3X-UI 3.12 and newer; older versions get the full read every 10 seconds instead);
+  - **every minute**, or as soon as 3X-UI reports that something other than usage changed, the full client list: limits, end dates, notes, inbounds, clients added or deleted.
+- **Pages update by themselves.** The dashboard, customer list, customer page and resellers list swap in new numbers every 10 seconds while the tab is visible, without reloading: ticked boxes, typing and scroll position stay. Relay answers them from memory, so ten open tabs still mean one request to 3X-UI. These updates don't keep a session alive: a forgotten tab still signs out after an hour.
 - **A change works like 3X-UI's own panel.** Relay:
   1. reads that one client from 3X-UI,
   2. changes only what the person changed,
