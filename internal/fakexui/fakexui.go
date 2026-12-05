@@ -160,6 +160,21 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 			list = append(list, clone(c))
 		}
 		return reply(list, true), nil
+	case strings.HasPrefix(path, "clients/get/"):
+		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/get/"))
+		c := p.Clients[email]
+		if c == nil {
+			return replyMsg("record not found"), nil
+		}
+		rec := clone(c)
+		ids := rec["inboundIds"]
+		used := float64(0)
+		if t, ok := rec["traffic"].(map[string]any); ok {
+			used = t["up"].(float64) + t["down"].(float64)
+		}
+		delete(rec, "inboundIds")
+		delete(rec, "traffic")
+		return reply(map[string]any{"client": rec, "inboundIds": ids, "usedTraffic": used}, true), nil
 	case path == "clients/onlines":
 		return reply(p.Online, true), nil
 	case strings.HasPrefix(path, "clients/links/"):

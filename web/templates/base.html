@@ -21,7 +21,7 @@
       {{if .User.IsAdmin}}
       {{template "navlink" dict "P" . "Href" "/resellers" "Icon" "briefcase" "Label" "Resellers"}}
       {{template "navlink" dict "P" . "Href" "/inbounds" "Icon" "server" "Label" "Inbounds"}}
-      {{template "navlink" dict "P" . "Href" "/attention" "Icon" "alert" "Label" "Needs attention" "Badge" .Attention}}
+      {{template "navlink" dict "P" . "Href" "/requests" "Icon" "send" "Label" "Requests" "Badge" .Attention}}
       {{end}}
       {{template "navlink" dict "P" . "Href" "/activity" "Icon" "activity" "Label" "Activity"}}
       <div class="nav-sep"></div>

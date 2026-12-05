@@ -1,15 +1,24 @@
 {{define "content"}}
-{{$p := .}}
-<div class="head"><div><h1>Activity</h1><p class="muted">Everything that happened, newest first.</p></div></div>
-<form class="toolbar" method="get">
-  <select name="type" aria-label="Kind" data-autosubmit>{{range .D.Categories}}<option value="{{index . 0}}"{{if eq (index . 0) $p.D.Type}} selected{{end}}>{{index . 1}}</option>{{end}}</select>
-  {{if .User.IsAdmin}}<select name="reseller" aria-label="Reseller" data-autosubmit><option value="">All resellers</option>{{range .D.Resellers}}<option value="{{.ID}}"{{if eq .ID $p.D.Reseller}} selected{{end}}>{{.Username}}</option>{{end}}</select>{{end}}
-  <noscript><button class="btn">Show</button></noscript>
+{{$p := .}}{{$f := .D.F}}
+<div class="head">
+  <div><h1>Activity</h1><p class="muted">Everything that happened{{if .User.IsAdmin}}: who did it, from which IP, what changed, and what it cost the plan{{end}}. Newest first.</p></div>
+  <div class="head-actions"><a class="btn" href="{{u "/activity.csv"}}?{{.D.Keep}}">{{template "icon" "download"}}<span>Export CSV</span></a></div>
+</div>
+<form class="toolbar filters" method="get">
+  <label class="search">{{template "icon" "search"}}<input name="q" value="{{$f.Get "q"}}" placeholder="Search text, IP, reason" aria-label="Search"></label>
+  {{if .User.IsAdmin}}<select name="reseller" aria-label="Reseller"><option value="">All resellers</option>{{range .D.Resellers}}<option value="{{.ID}}"{{if eq (printf "%d" .ID) ($f.Get "reseller")}} selected{{end}}>{{.Username}}</option>{{end}}</select>{{end}}
+  <select name="type" aria-label="Kind">{{range .D.Categories}}<option value="{{index . 0}}"{{if eq (index . 0) ($f.Get "type")}} selected{{end}}>{{index . 1}}</option>{{end}}</select>
+  <input name="customer" value="{{$f.Get "customer"}}" placeholder="Customer name" aria-label="Customer" class="w-auto">
+  <label class="date"><span>From</span><input type="date" name="from" value="{{$f.Get "from"}}"></label>
+  <label class="date"><span>To</span><input type="date" name="to" value="{{$f.Get "to"}}"></label>
+  <label class="check"><input type="checkbox" name="problems" value="1"{{if .D.Problems}} checked{{end}}> Only problems</label>
+  <button class="btn">Show</button>
+  {{if .D.Keep}}<a class="link" href="{{u "/activity"}}">Clear</a>{{end}}
 </form>
 <section class="card">{{template "events" .D.Feed}}</section>
 <div class="pager">
-  {{if gt .D.Page 1}}<a class="btn btn-sm" href="?type={{.D.Type}}&reseller={{if .D.Reseller}}{{.D.Reseller}}{{end}}&page={{add .D.Page -1}}">Newer</a>{{end}}
+  {{if gt .D.Page 1}}<a class="btn btn-sm" href="?{{.D.Keep}}&page={{add .D.Page -1}}">Newer</a>{{end}}
   <span class="muted">Page {{.D.Page}}</span>
-  {{if .D.HasNext}}<a class="btn btn-sm" href="?type={{.D.Type}}&reseller={{if .D.Reseller}}{{.D.Reseller}}{{end}}&page={{add .D.Page 1}}">Older</a>{{end}}
+  {{if .D.HasNext}}<a class="btn btn-sm" href="?{{.D.Keep}}&page={{add .D.Page 1}}">Older</a>{{end}}
 </div>
 {{end}}

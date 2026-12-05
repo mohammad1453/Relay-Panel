@@ -31,6 +31,7 @@ const (
 	Bin      = "/usr/local/bin/relay"
 	DataDir  = "/var/lib/relay"
 	DataFile = DataDir + "/data.json"
+	LogFile  = DataDir + "/activity.log"
 	Backups  = DataDir + "/backups"
 	Unit     = "/etc/systemd/system/relay.service"
 	Service  = "relay.service"
@@ -340,6 +341,30 @@ func waitHealthy(st store.Settings) error {
 		time.Sleep(500 * time.Millisecond)
 	}
 	return errors.New("Relay did not start; see the log above (journalctl -u relay)")
+}
+
+type healthInfo struct {
+	OK      int64  `json:"xui_ok"`
+	Failing bool   `json:"xui_failing"`
+	Error   string `json:"xui_error"`
+	Version string `json:"xui_version"`
+}
+
+// health asks the running panel how it and its 3X-UI connection are doing.
+func health(st store.Settings) (*healthInfo, error) {
+	scheme := "http"
+	if st.TLSCert != "" {
+		scheme = "https"
+	}
+	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}} // local check only
+	resp, err := client.Get(fmt.Sprintf("%s://127.0.0.1:%d%s/healthz", scheme, st.Port, st.Path))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var h healthInfo
+	err = json.NewDecoder(resp.Body).Decode(&h)
+	return &h, err
 }
 
 // ----- Firewall ---------------------------------------------------------------------------------

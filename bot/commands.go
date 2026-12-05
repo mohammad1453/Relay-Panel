@@ -8,7 +8,11 @@ import (
 
 	"relay/core"
 	"relay/store"
+	"relay/xui"
 )
+
+// tg is a person acting through Telegram (shown as "telegram" in the log instead of an IP).
+func tg(id int64) core.Who { return core.Who{ID: id, IP: "telegram"} }
 
 // handle answers one update: a command or a button press.
 func (b *Bot) handle(u update) {
@@ -56,19 +60,16 @@ func (b *Bot) handle(u update) {
 	case cmd == "/report":
 		b.reply(chat, b.report(user), nil)
 	case cmd == "/sync":
-		if err = b.svc.TrySync(); err == nil {
-			b.reply(chat, "🔄 Synced with 3X-UI.", nil)
+		if err = b.svc.RefreshNow(); err == nil {
+			b.reply(chat, "🔄 Read 3X-UI again.", nil)
 		}
-	case cmd == "/attention" && user.IsAdmin():
-		b.attention(chat)
 	case cmd == "/resellers" && user.IsAdmin():
 		b.resellers(chat)
 	case cmd == "/backup" && user.IsAdmin():
-		if err = b.SendBackup(); err == nil {
-			return
-		}
+		err = b.SendBackup()
 	case cmd == "/customers" && !user.IsAdmin():
-		b.reply(chat, b.customerSummary(user), nil)
+		soon, empty, count := b.endingAndEmpty(user.ID)
+		b.reply(chat, fmt.Sprintf("👥 <b>%d customers</b>\n\n⏳ <b>Ending within 3 days</b>\n%s\n\n📭 <b>Out of data</b>\n%s", count, orNone(soon), orNone(empty)), nil)
 	case cmd == "/request" && !user.IsAdmin():
 		err = b.request(chat, user, rest)
 	default:
@@ -79,38 +80,36 @@ func (b *Bot) handle(u update) {
 	}
 }
 
-// problem is the panel's sentence for an error.
+// problem is a short sentence for an error.
 func problem(err error) string {
+	if m := xui.Message(err); m != "" {
+		return "3X-UI said: " + m
+	}
 	code := core.Code(err)
 	if text, ok := sentences[code]; ok {
 		return text
-	}
-	if code == "error" {
-		return err.Error()
 	}
 	return strings.ReplaceAll(code, "_", " ")
 }
 
 var sentences = map[string]string{
 	"remote_unavailable":  "Can't reach 3X-UI right now. Nothing was changed.",
+	"remote_missing":      "This customer is not in 3X-UI.",
 	"insufficient_quota":  "Not enough data left in the plan.",
 	"plan_expired":        "The plan has ended. Ask the admin to renew it.",
-	"reconcile_required":  "This customer is still being updated. Try again in a minute.",
-	"remote_changed":      "This customer was changed in 3X-UI; the admin needs to review it.",
+	"suspension_pending":  "This reseller is suspended.",
 	"request_pending":     "You already have a request waiting.",
 	"request_decided":     "This request was already answered.",
 	"invalid_volume":      "Write the amount in GB, e.g. /request 100",
 	"not_found":           "Not found (maybe deleted).",
 	"forbidden":           "You can't do that.",
-	"sync_busy":           "A sync is already running.",
-	"undo_unavailable":    "There is nothing to undo any more.",
 	"telegram_not_linked": "Connect your Telegram first.",
 }
 
 func help(u *store.User) string {
 	if u.IsAdmin() {
-		return "<b>Commands</b>\n/status – panel and 3X-UI at a glance\n/attention – what needs you now\n/requests – reseller requests\n" +
-			"/find <i>name</i> – find a customer\n/resellers – plans of all resellers\n/report – today's report\n/backup – send the backup file now\n/sync – sync with 3X-UI now"
+		return "<b>Commands</b>\n/status – panel and 3X-UI at a glance\n/requests – reseller requests\n/find <i>name</i> – find a customer\n" +
+			"/resellers – plans of all resellers\n/report – the last 24 hours\n/backup – send the backup file now\n/sync – read 3X-UI again now"
 	}
 	return "<b>Commands</b>\n/status – your plan\n/customers – customers ending or out of data\n/find <i>name</i> – find a customer and get their link\n" +
 		"/request <i>GB</i> [<i>days</i>] [<i>note</i>] – ask the admin for more data\n/requests – your requests\n/report – your summary"
@@ -166,42 +165,37 @@ func (b *Bot) chatUser(chat int64) *store.User {
 }
 
 func (b *Bot) status(chat int64, u *store.User) {
+	live := b.svc.Live
+	st := live.Status()
 	var text string
 	b.st.Read(func(d *store.Data) {
 		now := time.Now().Unix()
-		if u.IsAdmin() {
-			online, requests := 0, 0
-			for _, c := range d.Customers {
-				if c.Online && c.Seen > now-120 {
+		count, online, requests := 0, 0, 0
+		for _, c := range d.Customers {
+			if u.IsAdmin() || c.OwnerID == u.ID {
+				count++
+				if live.Online(c.Email) {
 					online++
 				}
 			}
+		}
+		if u.IsAdmin() {
 			for _, r := range d.Requests {
 				if r.Status == "pending" {
 					requests++
 				}
 			}
 			conn := "🟢 3X-UI connected"
-			if d.State.SyncError != "" && d.State.SyncErrorAt >= d.State.SyncOK {
+			if st.Failing {
 				conn = "🔴 3X-UI unreachable"
 			}
-			if d.State.XUIVersion != "" {
-				conn += " · v" + esc(d.State.XUIVersion)
+			if st.Version != "" {
+				conn += " · v" + esc(st.Version)
 			}
-			text = fmt.Sprintf("%s\n👥 %d resellers · %d customers (%d online)\n⚠️ Needs attention: %d\n📨 Requests waiting: %d",
-				conn, len(d.Resellers()), len(d.Customers), online, len(attention(d)), requests)
+			text = fmt.Sprintf("%s\n👥 %d resellers · %d customers (%d online)\n📨 Requests waiting: %d", conn, len(d.Resellers()), count, online, requests)
 			return
 		}
 		me := d.User(u.ID)
-		count, online := 0, 0
-		for _, c := range d.Customers {
-			if c.OwnerID == u.ID {
-				count++
-				if c.Online && c.Seen > now-120 {
-					online++
-				}
-			}
-		}
 		if me.Plan.Active(now) {
 			text = fmt.Sprintf("📦 <b>Your plan</b>\nLeft to sell: <b>%s</b> of %s\nEnds: %s (%s)", gb(me.Plan.Left()), gb(me.Plan.Size), dateText(me.Plan.Expires), daysLeft(me.Plan.Expires))
 		} else {
@@ -209,43 +203,41 @@ func (b *Bot) status(chat int64, u *store.User) {
 		}
 		text += fmt.Sprintf("\n👥 Customers: %d (%d online)", count, online)
 	})
-	var buttons [][]Button
-	if o := b.open("Open Relay", "/"); o != nil {
-		buttons = [][]Button{o}
-	}
-	b.reply(chat, text, buttons)
+	b.reply(chat, text, b.openRows("/"))
 }
 
 // ----- Customers -----------------------------------------------------------------------------
 
 func (b *Bot) card(d *store.Data, c *store.Customer, viewer *store.User) (string, [][]Button) {
-	exp := c.Expiry
-	if exp == 0 {
-		exp = store.Int(c.Client, "expiryTime")
+	rec := b.svc.Live.Client(c.Email)
+	id := strconv.FormatInt(c.ID, 10)
+	if rec == nil {
+		return fmt.Sprintf("👤 <b>%s</b> · not in 3X-UI right now", esc(c.Email)), nil
 	}
 	ends := "never"
 	switch {
-	case exp > 0 && exp/1000 > time.Now().Unix():
-		ends = fmt.Sprintf("%s (%s)", dateText(exp/1000), daysLeft(exp/1000))
-	case exp > 0:
-		ends = "expired"
-	case exp < 0:
-		ends = fmt.Sprintf("%d days after first use", -exp/86400000)
+	case rec.Expiry > 0 && rec.Expiry/1000 > time.Now().Unix():
+		ends = fmt.Sprintf("%s (%s)", dateText(rec.Expiry/1000), daysLeft(rec.Expiry/1000))
+	case rec.Expiry > 0:
+		ends = "ended"
+	case rec.Expiry < 0:
+		ends = fmt.Sprintf("%d days after first use", -rec.Expiry/86400000)
 	}
 	var names []string
-	for _, id := range c.Inbound {
-		if ib := d.Inbound(id); ib != nil {
-			names = append(names, ib.Name)
-		}
+	for _, iid := range rec.InboundIDs {
+		names = append(names, b.svc.Live.InboundName(iid))
 	}
-	on := store.Bool(c.Client, "enable", true)
+	on := store.Bool(rec.Raw, "enable", true)
 	state := "on"
 	if !on {
 		state = "off"
 	}
+	if b.svc.Live.Online(c.Email) {
+		state += " · 🟢 online"
+	}
 	lines := []string{
 		fmt.Sprintf("👤 <b>%s</b> · %s", esc(c.Email), state),
-		fmt.Sprintf("📊 %s used of %s", gb(c.Used), gb(c.Limit)),
+		fmt.Sprintf("📊 %s used of %s", gb(rec.Up+rec.Down), gb(num(rec.Raw["totalGB"]))),
 		"⏳ Ends: " + ends,
 		"🔌 " + esc(strings.Join(names, ", ")),
 	}
@@ -254,27 +246,18 @@ func (b *Bot) card(d *store.Data, c *store.Customer, viewer *store.User) (string
 			lines = append(lines, "🧑‍💼 "+esc(o.Username))
 		}
 	}
-	if note := store.Str(c.Client, "comment"); note != "" {
+	if note := store.Str(rec.Raw, "comment"); note != "" {
 		lines = append(lines, "📝 "+esc(note))
 	}
-	if sub := core.SubscriptionLink(d.Settings.SubURL, store.Str(c.Client, "subId")); sub != "" {
+	if sub := core.SubscriptionLink(d.Settings.SubURL, rec.SubID); sub != "" {
 		lines = append(lines, "🔗 <code>"+esc(sub)+"</code>")
 	}
-	id := strconv.FormatInt(c.ID, 10)
-	var rows [][]Button
-	if c.Pending == nil {
-		toggle := Button{Text: "⏸ Turn off", Data: "off:" + id}
-		if !on {
-			toggle = Button{Text: "▶️ Turn on", Data: "on:" + id}
-		}
-		rows = append(rows, []Button{{Text: "🔗 Links", Data: "lnk:" + id}, toggle})
+	toggle := Button{Text: "⏸ Turn off", Data: "off:" + id}
+	if !on {
+		toggle = Button{Text: "▶️ Turn on", Data: "on:" + id}
 	}
-	if viewer.IsAdmin() && c.Issue != "" {
-		rows = append(rows, []Button{{Text: "✅ Accept 3X-UI values", Data: "acc:" + id}, {Text: "🗑 Delete", Data: "rm:" + id}})
-	}
-	if o := b.open("Open in Relay", "/customers/"+id); o != nil {
-		rows = append(rows, o)
-	}
+	rows := [][]Button{{{Text: "🔗 Links", Data: "lnk:" + id}, toggle}, {{Text: "🗑 Delete", Data: "rm:" + id}}}
+	rows = append(rows, b.openRows("/customers/"+id)...)
 	return strings.Join(lines, "\n"), rows
 }
 
@@ -296,7 +279,11 @@ func (b *Bot) find(chat int64, u *store.User, q string) {
 			if !u.IsAdmin() && c.OwnerID != u.ID {
 				continue
 			}
-			if !strings.Contains(c.Email, q) && !strings.Contains(strings.ToLower(store.Str(c.Client, "comment")), q) {
+			note := ""
+			if rec := b.svc.Live.Client(c.Email); rec != nil {
+				note = strings.ToLower(store.Str(rec.Raw, "comment"))
+			}
+			if !strings.Contains(c.Email, q) && !strings.Contains(note, q) {
 				continue
 			}
 			if len(found) == 5 {
@@ -319,58 +306,13 @@ func (b *Bot) find(chat int64, u *store.User, q string) {
 	}
 }
 
-func (b *Bot) customerSummary(u *store.User) string {
-	var soon, empty []string
-	count := 0
-	b.st.Read(func(d *store.Data) {
-		soon, empty, count = endingAndEmpty(d, u.ID)
-	})
-	return fmt.Sprintf("👥 <b>%d customers</b>\n\n⏳ <b>Ending within 3 days</b>\n%s\n\n📭 <b>Out of data</b>\n%s",
-		count, orNone(soon, "\n"), orNone(empty, "\n"))
-}
-
-func endingAndEmpty(d *store.Data, owner int64) (soon, empty []string, count int) {
-	now := time.Now().Unix()
-	for _, c := range d.Customers {
-		if c.OwnerID != owner {
-			continue
-		}
-		count++
-		exp := c.Expiry
-		if exp == 0 {
-			exp = store.Int(c.Client, "expiryTime")
-		}
-		if exp > 0 && exp <= (now+3*86400)*1000 {
-			when := "expired"
-			if exp > now*1000 {
-				when = daysLeft(exp / 1000)
-			}
-			soon = append(soon, fmt.Sprintf("• %s – %s", esc(c.Email), when))
-		}
-		if c.Limit > 0 && c.Used >= c.Limit {
-			empty = append(empty, "• "+esc(c.Email))
-		}
-	}
-	return
-}
-
-func orNone(list []string, sep string) string {
-	if len(list) == 0 {
-		return "none"
-	}
-	if len(list) > 15 {
-		list = append(list[:15], fmt.Sprintf("… and %d more", len(list)-15))
-	}
-	return strings.Join(list, sep)
-}
-
 func (b *Bot) sendLinks(chat int64, u *store.User, cid int64) error {
-	c, links, err := b.svc.CustomerLinks(u.ID, cid)
+	c, subID, links, err := b.svc.CustomerLinks(tg(u.ID), cid, "telegram")
 	if c == nil {
 		return err
 	}
 	var sub string
-	b.st.Read(func(d *store.Data) { sub = core.SubscriptionLink(d.Settings.SubURL, store.Str(c.Client, "subId")) })
+	b.st.Read(func(d *store.Data) { sub = core.SubscriptionLink(d.Settings.SubURL, subID) })
 	parts := []string{"🔗 <b>" + esc(c.Email) + "</b>"}
 	if sub != "" {
 		parts = append(parts, "Subscription:\n<code>"+esc(sub)+"</code>")
@@ -420,10 +362,7 @@ func requestText(d *store.Data, r *store.Request) string {
 func (b *Bot) requestButtons(id int64) [][]Button {
 	s := strconv.FormatInt(id, 10)
 	rows := [][]Button{{{Text: "✅ Approve", Data: "rqy:" + s}, {Text: "❌ Decline", Data: "rqn:" + s}}}
-	if o := b.open("Change the amount in Relay", "/attention"); o != nil {
-		rows = append(rows, o)
-	}
-	return rows
+	return append(rows, b.openRows("/requests")...)
 }
 
 func (b *Bot) requests(chat int64, u *store.User) {
@@ -488,84 +427,11 @@ func (b *Bot) request(chat int64, u *store.User, rest string) error {
 			days, note = n, note[1:]
 		}
 	}
-	if err := b.svc.CreateRequest(u.ID, parts[0], days, strings.Join(note, " ")); err != nil {
+	if err := b.svc.CreateRequest(tg(u.ID), parts[0], days, strings.Join(note, " ")); err != nil {
 		return err
 	}
 	b.reply(chat, "✅ Request sent. You'll get a message when the admin answers.", nil)
 	return nil
-}
-
-// ----- Admin overviews ---------------------------------------------------------------------------
-
-func attention(d *store.Data) []*store.Customer {
-	var out []*store.Customer
-	now := time.Now().Unix()
-	for _, c := range d.Customers {
-		if c.Issue != "" || c.Pending != nil && c.Pending.Since < now-180 {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func (b *Bot) attentionMessage(d *store.Data, c *store.Customer) (string, [][]Button) {
-	owner := "admin"
-	if o := d.User(c.OwnerID); o != nil {
-		owner = o.Username
-	}
-	id := strconv.FormatInt(c.ID, 10)
-	var text string
-	var rows [][]Button
-	if c.Issue != "" {
-		text = fmt.Sprintf("⚠️ <b>%s</b> (%s) was changed directly in 3X-UI.", esc(c.Email), esc(owner))
-		for _, r := range core.RemoteDiff(d, c) {
-			text += fmt.Sprintf("\n• %s: %s → <b>%s</b>", esc(r[0]), esc(r[1]), esc(r[2]))
-		}
-		text += "\nRelay paused it until you decide."
-		rows = [][]Button{{{Text: "✅ Accept 3X-UI values", Data: "acc:" + id}, {Text: "🗑 Delete", Data: "rm:" + id}}}
-	} else {
-		text = fmt.Sprintf("⏳ A change to <b>%s</b> (%s) isn't confirmed by 3X-UI after %d min. Relay keeps checking.",
-			esc(c.Email), esc(owner), max(1, (time.Now().Unix()-c.Pending.Since)/60))
-		rows = [][]Button{{{Text: "🔄 Check again", Data: "chk:" + id}}}
-	}
-	if o := b.open("Open in Relay", "/customers/"+id); o != nil {
-		rows = append(rows, o)
-	}
-	return text, rows
-}
-
-func (b *Bot) attention(chat int64) {
-	type msg struct {
-		text    string
-		buttons [][]Button
-	}
-	var msgs []msg
-	var reqs []int64
-	var reqTexts []string
-	b.st.Read(func(d *store.Data) {
-		for _, c := range attention(d) {
-			if len(msgs) < 10 {
-				t, bt := b.attentionMessage(d, c)
-				msgs = append(msgs, msg{t, bt})
-			}
-		}
-		for _, r := range d.Requests {
-			if r.Status == "pending" && len(reqs) < 5 {
-				reqs = append(reqs, r.ID)
-				reqTexts = append(reqTexts, requestText(d, r))
-			}
-		}
-	})
-	if len(msgs) == 0 && len(reqs) == 0 {
-		b.reply(chat, "✅ All clear. Nothing needs you.", nil)
-		return
-	}
-	for _, m := range msgs {
-		b.reply(chat, m.text, m.buttons)
-	}
-	for i, id := range reqs {
-		b.reply(chat, reqTexts[i], b.requestButtons(id))
-	}
 }
 
 func (b *Bot) resellers(chat int64) {
@@ -595,52 +461,6 @@ func (b *Bot) resellers(chat int64) {
 		return
 	}
 	b.reply(chat, "🧑‍💼 <b>Resellers</b>\n"+strings.Join(lines, "\n"), nil)
-}
-
-// report is the daily report (admin) or summary (reseller).
-func (b *Bot) report(u *store.User) string {
-	var text string
-	b.st.Read(func(d *store.Data) {
-		now := time.Now().Unix()
-		day := time.Now().Format("2006-01-02")
-		if u.IsAdmin() {
-			newCustomers, ending, requests := 0, 0, 0
-			var sold int64
-			for _, c := range d.Customers {
-				if c.Created > now-86400 {
-					newCustomers++
-				}
-			}
-			for _, m := range d.Moves {
-				if m.Kind == "sale" && m.At > now-86400 {
-					sold += m.Amount
-				}
-			}
-			for _, x := range d.Resellers() {
-				if x.Plan != nil && x.Plan.Expires > now && x.Plan.Expires < now+3*86400 {
-					ending++
-				}
-			}
-			for _, r := range d.Requests {
-				if r.Status == "pending" {
-					requests++
-				}
-			}
-			text = fmt.Sprintf("📊 <b>Relay report</b> · %s\n👥 Customers: %d (+%d in 24 h)\n💾 Sold in 24 h: %s\n⚠️ Needs attention: %d\n📨 Requests waiting: %d\n⏳ Reseller plans ending within 3 days: %d",
-				day, len(d.Customers), newCustomers, gb(sold), len(attention(d)), requests, ending)
-			return
-		}
-		me := d.User(u.ID)
-		soon, empty, count := endingAndEmpty(d, u.ID)
-		text = fmt.Sprintf("📊 <b>Your summary</b> · %s\n", day)
-		if me.Plan.Active(now) {
-			text += fmt.Sprintf("📦 Left to sell: %s, plan ends %s\n", gb(me.Plan.Left()), dateText(me.Plan.Expires))
-		} else {
-			text += "📦 No active plan.\n"
-		}
-		text += fmt.Sprintf("👥 Customers: %d\n⏳ Ending within 3 days:\n%s\n📭 Out of data:\n%s", count, orNone(soon, "\n"), orNone(empty, "\n"))
-	})
-	return text
 }
 
 // ----- Buttons ----------------------------------------------------------------------------------
@@ -685,29 +505,14 @@ func (b *Bot) done(chat, msgID int64, note string) {
 }
 
 func (b *Bot) runButton(chat, msgID int64, u *store.User, action string, id int64) (string, error) {
-	admin := u.IsAdmin()
 	if action == "noop" {
 		return "", nil
 	}
 	if id <= 0 {
 		return "", core.Err("invalid_input")
 	}
-	needAdmin := func() error {
-		if !admin {
-			return core.ErrStatus("forbidden", 403)
-		}
-		return nil
-	}
+	who := tg(u.ID)
 	switch action {
-	case "acc":
-		if err := needAdmin(); err != nil {
-			return "", err
-		}
-		if err := b.svc.AcceptRemote(u.ID, id); err != nil {
-			return "", err
-		}
-		b.done(chat, msgID, "✅ Accepted")
-		return "Relay now uses the 3X-UI values.", nil
 	case "rm":
 		if a := b.client(); a != nil {
 			s := strconv.FormatInt(id, 10)
@@ -719,17 +524,13 @@ func (b *Bot) runButton(chat, msgID int64, u *store.User, action string, id int6
 		b.done(chat, msgID, "Kept")
 		return "Nothing was deleted.", nil
 	case "rmy":
-		result, err := b.svc.DeleteCustomer(u.ID, id)
-		if err != nil {
+		if err := b.svc.DeleteCustomer(who, id); err != nil {
 			return "", err
 		}
 		b.done(chat, msgID, "🗑 Deleted")
-		if result == core.Waiting {
-			return "Sent to 3X-UI; Relay is confirming it.", nil
-		}
 		return "Customer deleted.", nil
 	case "on", "off":
-		if _, err := b.svc.SetEnabled(u.ID, id, action == "on"); err != nil {
+		if err := b.svc.SetEnabled(who, id, action == "on"); err != nil {
 			return "", err
 		}
 		if action == "on" {
@@ -740,20 +541,11 @@ func (b *Bot) runButton(chat, msgID int64, u *store.User, action string, id int6
 		return "Turned off.", nil
 	case "lnk":
 		return "", b.sendLinks(chat, u, id)
-	case "und":
-		if err := needAdmin(); err != nil {
-			return "", err
-		}
-		if err := b.svc.UndoRemote(u.ID, id); err != nil {
-			return "", err
-		}
-		b.done(chat, msgID, "↩️ Undone")
-		return "The old values are back in 3X-UI.", nil
 	case "rqy", "rqn":
-		if err := needAdmin(); err != nil {
-			return "", err
+		if !u.IsAdmin() {
+			return "", core.ErrStatus("forbidden", 403)
 		}
-		if err := b.svc.DecideRequest(u.ID, id, action == "rqy", "", "", ""); err != nil {
+		if err := b.svc.DecideRequest(who, id, action == "rqy", "", "", ""); err != nil {
 			return "", err
 		}
 		if action == "rqy" {
@@ -762,19 +554,6 @@ func (b *Bot) runButton(chat, msgID int64, u *store.User, action string, id int6
 		}
 		b.done(chat, msgID, "❌ Declined")
 		return "Declined.", nil
-	case "chk":
-		if err := needAdmin(); err != nil {
-			return "", err
-		}
-		ok, err := b.svc.CheckPending(u.ID, id, false)
-		if err != nil {
-			return "", err
-		}
-		if ok {
-			b.done(chat, msgID, "✅ Confirmed")
-			return "Confirmed by 3X-UI.", nil
-		}
-		return "Still not confirmed. Relay keeps checking.", nil
 	}
 	return "", core.Err("invalid_input")
 }

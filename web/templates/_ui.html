@@ -32,6 +32,7 @@
 {{else if eq . "wifi"}}<path d="M5 12.55a11 11 0 0 1 14 0M1.4 9a16 16 0 0 1 21.2 0M8.5 16.4a6 6 0 0 1 7 0M12 20h.01"/>
 {{else if eq . "clock"}}<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
 {{else if eq . "undo"}}<path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/>
+{{else if eq . "lock"}}<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
 {{else if eq . "relay"}}<path d="M4 17 9 7l4 8 3-5 4 7"/>
 {{else}}<circle cx="12" cy="12" r="3"/>{{end}}</svg>{{end}}
 
@@ -39,4 +40,20 @@
 
 {{define "empty"}}<div class="empty">{{template "icon" .Icon}}<p>{{.Text}}</p>{{if .Href}}<a class="btn btn-primary" href="{{u .Href}}">{{template "icon" "plus"}}<span>{{.Button}}</span></a>{{end}}</div>{{end}}
 
-{{define "events"}}{{if .}}<ul class="feed">{{range .}}<li class="ev ev-{{.Tone}}"><span class="ev-dot">{{template "icon" .Icon}}</span><span class="ev-text">{{if .Who}}<b>{{.Who}}</b> {{end}}{{bold .Text}}{{if .Link}} <a class="ev-link" href="{{u .Link}}">Open</a>{{end}}</span><time title="{{date .At}}">{{rel .At}}</time></li>{{end}}</ul>{{else}}<div class="empty small">{{template "icon" "activity"}}<p>Nothing has happened yet.</p></div>{{end}}{{end}}
+{{define "events"}}{{if .}}<ul class="feed">{{range .}}<li class="ev ev-{{.Tone}}">
+  <span class="ev-dot">{{template "icon" .Icon}}</span>
+  <div class="ev-body">
+    <div class="ev-text">{{if .Who}}<b>{{.Who}}</b> {{end}}{{bold .Sentence}}{{if .CustomerID}} <a class="ev-link" href="{{u "/customers/"}}{{.CustomerID}}">Open</a>{{end}}
+      {{if eq .Result "refused"}} <span class="tag tag-danger">Refused</span>{{else if eq .Result "failed"}} <span class="tag tag-danger">Failed</span>{{else if eq .Result "partly"}} <span class="tag tag-warning">Partly done</span>{{end}}
+      {{if eq .Flag "quick_delete"}} <span class="tag tag-warning">Quick delete</span>{{end}}</div>
+    {{if .Changes}}<table class="changes">{{range .Changes}}<tr><td>{{index . 0}}</td><td>{{if index . 1}}<s>{{index . 1}}</s> → {{end}}<b>{{index . 2}}</b></td></tr>{{end}}</table>{{end}}
+    {{if or .Charge .Refund .Left .Reason (and .ShowIP .IP)}}<div class="ev-meta">
+      {{if .Charge}}<span class="chip chip-out">−{{gb .Charge}} GB from plan</span>{{end}}
+      {{if .Refund}}<span class="chip chip-in">+{{gb .Refund}} GB back to plan</span>{{end}}
+      {{if .Left}}<span class="chip">plan left {{gb (deref64 .Left)}} GB</span>{{end}}
+      {{if .Reason}}<span class="chip chip-bad">{{.Reason}}</span>{{end}}
+      {{if and .ShowIP .IP}}<span class="chip" title="Where it came from">{{.IP}}</span>{{end}}
+    </div>{{end}}
+  </div>
+  <time title="{{date .At}}">{{rel .At}}</time>
+</li>{{end}}</ul>{{else}}<div class="empty small">{{template "icon" "activity"}}<p>Nothing has happened yet.</p></div>{{end}}{{end}}

@@ -6,6 +6,28 @@ All notable changes to Relay are listed here. The format follows
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-05
+
+Relay is rebuilt around one rule: **3X-UI is the only source of truth for customers.**
+
+### Changed
+- Relay no longer keeps its own copy of each customer's settings. To change a customer it reads that one client from 3X-UI, changes only what the person changed, sends it, and reads it back. Edits can no longer be refused by Relay ("changed in 3X-UI", "still being updated"); whether a customer is online makes no difference. The only error is 3X-UI's own, shown word for word.
+- Usage, online status and end dates are read from 3X-UI every minute and kept in memory only. The data file holds accounts, plans, customer ownership and settings, and is written only when someone does something.
+- Charges and refunds follow what 3X-UI really has after a change. If 3X-UI can't be reached, nothing is charged.
+- Changes made directly in 3X-UI simply show up (free for the reseller) and are logged.
+- 3X-UI 3.12 and newer: one client is read with one small request instead of the whole list.
+- "Needs attention" is now **Requests**.
+
+### Added
+- **Detailed activity log** in its own file (`/var/lib/relay/activity.log`, kept 12 months by default, adjustable). Every line records who, when, the IP address, the customer, every field changed (before → after), the GB charged or given back, the plan's balance afterwards, and the result (done, refused with 3X-UI's reason, failed, partly done). It covers sign-ins and failed sign-ins, viewing a customer's links, and changes made in 3X-UI.
+- Activity page filters: reseller, customer, kind, date range, text or IP, only problems. **CSV export.**
+- A reseller's page shows week-by-week totals for the last 8 weeks (created, deleted, sold, returned, refused, sign-ins, failed sign-ins) and their full timeline.
+- Telegram: a live feed of everything resellers do, a warning when a reseller deletes a customer within 24 hours of creating it, and alerts for refused changes and failed sign-ins. The daily report counts quick deletes and refused changes.
+- Turn a customer on or off from its page.
+
+### Removed
+- "Ask me first" mode, Undo of changes made in 3X-UI, and the "Updating / Mark as done / Cancel" states.
+
 ## [2.1.0] - 2026-12-05
 
 ### Fixed

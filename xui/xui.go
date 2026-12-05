@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -103,7 +104,8 @@ type Client struct {
 	version  string
 	removed  map[string]map[string]any // classic: last settings of clients just removed, to move them
 
-	authMu sync.Mutex // one sign-in or API detection at a time
+	authMu sync.Mutex  // one sign-in or API detection at a time
+	noGet  atomic.Bool // this panel has no single-client read
 }
 
 // Record is a client as 3X-UI reports it.
@@ -503,11 +505,84 @@ func (c *Client) Clients() ([]*Record, error) {
 	return out, nil
 }
 
+// Num reads a number from a 3X-UI answer.
+func Num(v any) int64 { return num(v) }
+
 func num(v any) int64 {
-	if f, ok := v.(float64); ok {
-		return int64(f)
+	switch x := v.(type) {
+	case float64:
+		return int64(x)
+	case int64:
+		return x
+	case int:
+		return int64(x)
+	case json.Number:
+		n, _ := x.Int64()
+		return n
 	}
 	return 0
+}
+
+// Client reads one client. It returns nil, nil when 3X-UI has no client
+// with that email. 3X-UI 3.12 and newer answer this with one small request;
+// older versions get the full list.
+func (c *Client) Client(email string) (*Record, error) {
+	mode, err := c.currentMode()
+	if err != nil {
+		return nil, err
+	}
+	if mode == ModeClients && !c.noGet.Load() {
+		raw, err := c.call("GET", "clients/get/"+url.PathEscape(email), nil, nil)
+		if err == nil {
+			if rec := parseDetail(raw); rec != nil && rec.Email == email {
+				return rec, nil
+			}
+		}
+		switch Code(err) {
+		case "remote_unavailable", "remote_auth":
+			return nil, err
+		case "remote_not_found":
+			c.noGet.Store(true) // this 3X-UI has no single-client read
+			c.mu.Lock()
+			c.mode = ModeClients // a 404 here does not mean the API changed
+			c.mu.Unlock()
+		}
+		// Unknown answer, or "not found" for that email: the list decides.
+	}
+	records, err := c.Clients()
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range records {
+		if r.Email == email {
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
+// parseDetail reads 3X-UI's single-client answer: {client, inboundIds, usedTraffic}.
+func parseDetail(raw json.RawMessage) *Record {
+	var d struct {
+		Client     map[string]any `json:"client"`
+		InboundIDs []int          `json:"inboundIds"`
+		Used       *int64         `json:"usedTraffic"`
+	}
+	if json.Unmarshal(raw, &d) != nil || d.Client == nil || d.InboundIDs == nil {
+		return nil
+	}
+	email, _ := d.Client["email"].(string)
+	if email == "" {
+		return nil
+	}
+	rec := &Record{Email: email, Raw: d.Client, InboundIDs: d.InboundIDs}
+	rec.UUID, _ = d.Client["uuid"].(string)
+	rec.SubID, _ = d.Client["subId"].(string)
+	rec.Expiry = num(d.Client["expiryTime"])
+	if d.Used != nil {
+		rec.Down, rec.HasTraffic = *d.Used, true
+	}
+	return rec
 }
 
 // ClientsWith is Clients for a caller that just read the inbounds: classic

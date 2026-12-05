@@ -99,17 +99,38 @@
   </section>
 </div>
 <section class="card">
-  <header class="card-head"><h2>Plan movements</h2></header>
-  {{if .D.Moves}}<ul class="moves">{{range .D.Moves}}
-    <li><span class="mv mv-{{.Kind}}">{{if eq .Kind "sale"}}Sold{{else if eq .Kind "refund"}}Returned{{else if eq .Kind "plan"}}New plan{{else if eq .Kind "accept"}}3X-UI change{{else}}Plan changed{{end}}</span>
-    <span class="mv-what">{{if .Customer}}{{.Customer}}{{end}} <small class="muted">by {{.By}}</small></span>
-    <b class="num">{{if .Amount}}{{if eq .Kind "sale"}}−{{else if ge .Amount 0}}+{{end}}{{gb .Amount}} GB{{else}}free{{end}}</b><time class="muted">{{rel .At}}</time></li>{{end}}</ul>
+  <header class="card-head"><h2>Plan movements</h2><a class="link" href="{{u "/activity"}}?reseller={{$r.ID}}">Full activity</a></header>
+  {{if .D.Moves}}<table class="table">
+    <thead><tr><th>When</th><th>What</th><th>Customer</th><th class="num">Plan</th><th class="num">Left after</th></tr></thead>
+    <tbody>{{range .D.Moves}}<tr>
+      <td><span title="{{date .At}}">{{rel .At}}</span></td>
+      <td>{{if .Actor}}<b>{{.Actor}}</b> {{end}}{{bold .Text}}</td>
+      <td>{{.Customer}}</td>
+      <td class="num">{{if .Charge}}<span class="neg">−{{gb .Charge}} GB</span>{{end}}{{if .Refund}}<span class="pos">+{{gb .Refund}} GB</span>{{end}}</td>
+      <td class="num">{{if .Left}}{{gb (deref64 .Left)}} GB{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
   {{else}}<div class="empty small">{{template "icon" "plan"}}<p>No movements yet.</p></div>{{end}}
 </section>
 {{end}}
 
 {{if and $r (eq .D.Tab "activity")}}
-<section class="card">{{template "events" .D.Feed}}<p><a class="link" href="{{u "/activity"}}?reseller={{$r.ID}}">See everything</a></p></section>
+<section class="card">
+  <header class="card-head"><h2>Week by week</h2><span class="muted">last 8 weeks</span></header>
+  <table class="table">
+    <thead><tr><th>Week from</th><th class="num">Created</th><th class="num">Deleted</th><th class="num">Sold</th><th class="num">Returned</th><th class="num">Refused / failed</th><th class="num">Sign-ins</th><th class="num">Failed sign-ins</th></tr></thead>
+    <tbody>{{range .D.Weeks}}<tr>
+      <td>{{day .From}}</td><td class="num">{{.Created}}</td><td class="num">{{.Deleted}}</td>
+      <td class="num">{{if .Sold}}{{gb .Sold}} GB{{else}}—{{end}}</td><td class="num">{{if .Refunded}}{{gb .Refunded}} GB{{else}}—{{end}}</td>
+      <td class="num">{{if .Refused}}<span class="neg">{{.Refused}}</span>{{else}}0{{end}}</td><td class="num">{{.SignIns}}</td><td class="num">{{if .Failures}}<span class="neg">{{.Failures}}</span>{{else}}0{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table>
+</section>
+<section class="card">
+  <header class="card-head"><h2>Everything {{$r.Username}} did, and what happened to their customers</h2>
+    <span><a class="link" href="{{u "/activity"}}?reseller={{$r.ID}}">Filter or export</a></span></header>
+  {{template "events" .D.Feed}}
+</section>
 {{end}}
 
 {{if and $r (eq .D.Tab "danger")}}
