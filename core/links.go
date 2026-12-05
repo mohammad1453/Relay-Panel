@@ -87,13 +87,14 @@ type Link struct {
 	Server string
 }
 
-// CustomerLinks returns the config links of a customer, named by inbound.
-func (s *Service) CustomerLinks(actorID, cid int64) (*store.Customer, []Link, error) {
+// CustomerLinks returns the config links of a customer, named by inbound,
+// and its subscription ID. Looking at them is written to the activity log
+// (where says from where: "panel" or "telegram").
+func (s *Service) CustomerLinks(who Who, cid int64, where string) (*store.Customer, string, []Link, error) {
 	var c store.Customer
-	var inbounds []store.Inbound
 	var err error
 	s.Store.Read(func(d *store.Data) {
-		actor := d.User(actorID)
+		actor := d.User(who.ID)
 		if actor == nil {
 			err = ErrStatus("forbidden", 403)
 			return
@@ -104,24 +105,28 @@ func (s *Service) CustomerLinks(actorID, cid int64) (*store.Customer, []Link, er
 			return
 		}
 		c = *x
-		for _, id := range x.Inbound {
-			if ib := d.Inbound(id); ib != nil {
-				inbounds = append(inbounds, *ib)
-			}
-		}
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, "", nil, err
 	}
-	if c.Pending != nil && c.Pending.Kind == "create" {
-		return &c, nil, nil
+	rec := s.Live.Client(c.Email)
+	if rec == nil {
+		if rec, err = s.Remote().Client(c.Email); err != nil || rec == nil {
+			return &c, "", nil, firstErr(err, ErrStatus("remote_missing", 409))
+		}
+	}
+	var inbounds []store.Inbound
+	for _, id := range sortedUnique(rec.InboundIDs) {
+		if ib := s.Live.Inbound(id); ib != nil {
+			inbounds = append(inbounds, *ib)
+		}
 	}
 	uris, err := s.Remote().Links(c.Email)
 	if err != nil {
-		return &c, nil, err
+		return &c, rec.SubID, nil, err
 	}
 	// Subscription addresses are shown on their own; keep the config links.
-	segment := "/" + url.PathEscape(store.Str(c.Client, "subId"))
+	segment := "/" + url.PathEscape(rec.SubID)
 	var keep []string
 	seen := map[string]bool{}
 	for _, u := range uris {
@@ -133,7 +138,11 @@ func (s *Service) CustomerLinks(actorID, cid int64) (*store.Customer, []Link, er
 			keep = append(keep, u)
 		}
 	}
-	return &c, LabelLinks(keep, inbounds, c.Email), nil
+	s.Store.Read(func(d *store.Data) {
+		s.record(d, &who, logged{Kind: "customer_links", OwnerID: c.OwnerID, Customer: c.Email,
+			Text: fmt.Sprintf("looked at the links of customer **%s** (%s)", c.Email, where)})
+	})
+	return &c, rec.SubID, LabelLinks(keep, inbounds, c.Email), nil
 }
 
 var schemes = map[string]string{"vless": "vless", "vmess": "vmess", "trojan": "trojan", "ss": "shadowsocks", "hysteria2": "hysteria",

@@ -1,14 +1,17 @@
 package web
 
 import (
+	"encoding/csv"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	"relay/activity"
 	"relay/core"
 	"relay/store"
 )
@@ -22,7 +25,7 @@ func (s *Server) resellerList(w http.ResponseWriter, r *http.Request) {
 	var rows []ResellerRow
 	s.st.Read(func(d *store.Data) {
 		for _, u := range d.Resellers() {
-			row := resellerRow(d, u, now)
+			row := resellerRow(d, s.svc.Live, u, now)
 			if q != "" && !strings.Contains(u.Username, q) && !strings.Contains(u.Tag, q) {
 				continue
 			}
@@ -54,18 +57,23 @@ type resellerValues struct {
 	Inbounds                             []int
 }
 
+// Week is one row of a reseller's weekly totals.
+type Week struct {
+	From              int64
+	Created, Deleted  int
+	Sold, Refunded    int64
+	SignIns, Failures int
+	Refused           int
+}
+
 func (s *Server) resellerPage(w http.ResponseWriter, r *http.Request, status int, uid int64, v *resellerValues, data map[string]any) {
 	if data == nil {
 		data = map[string]any{}
 	}
 	now := time.Now().Unix()
 	found := uid == 0
+	data["AllInbounds"] = s.svc.Live.Inbounds()
 	s.st.Read(func(d *store.Data) {
-		var all []store.Inbound
-		for _, ib := range d.Inbounds {
-			all = append(all, *ib)
-		}
-		data["AllInbounds"] = all
 		if uid == 0 {
 			return
 		}
@@ -74,22 +82,11 @@ func (s *Server) resellerPage(w http.ResponseWriter, r *http.Request, status int
 			return
 		}
 		found = true
-		row := resellerRow(d, u, now)
-		data["R"] = row
+		data["R"] = resellerRow(d, s.svc.Live, u, now)
 		if v == nil {
 			v = &resellerValues{Username: u.Username, Tag: u.Tag, Notes: u.Notes, Suspended: u.Suspended, Inbounds: u.Inbounds}
 		}
-		var moves []store.Move
-		for i := len(d.Moves) - 1; i >= 0 && len(moves) < 20; i-- {
-			if m := d.Moves[i]; m.UserID == uid {
-				moves = append(moves, *m)
-			}
-		}
-		data["Moves"] = moves
-		feed, _ := events(d, userOf(r), "", uid, 0, 15)
-		data["Feed"] = feed
-		exp := now + 30*86400
-		size := ""
+		exp, size := now+30*86400, ""
 		if u.Plan != nil {
 			if u.Plan.Expires > now {
 				exp = u.Plan.Expires
@@ -98,10 +95,9 @@ func (s *Server) resellerPage(w http.ResponseWriter, r *http.Request, status int
 		}
 		if _, ok := data["PlanExpiry"]; !ok {
 			data["PlanExpiry"], data["PlanVolume"] = localInput(exp), size
+		}
+		if _, ok := data["NewExpiry"]; !ok {
 			data["NewExpiry"] = localInput(max(now, exp) + 30*86400)
-			if exp <= now {
-				data["NewExpiry"] = localInput(now + 30*86400)
-			}
 		}
 	})
 	if !found {
@@ -111,7 +107,6 @@ func (s *Server) resellerPage(w http.ResponseWriter, r *http.Request, status int
 	if v == nil {
 		v = &resellerValues{Expiry: localInput(now + 30*86400)}
 	}
-	data["V"] = v
 	tab := r.URL.Query().Get("tab")
 	if t, ok := data["Tab"].(string); ok {
 		tab = t
@@ -119,12 +114,68 @@ func (s *Server) resellerPage(w http.ResponseWriter, r *http.Request, status int
 	if tab != "plan" && tab != "activity" && tab != "danger" {
 		tab = "overview"
 	}
-	data["Tab"] = tab
+	if uid != 0 && (tab == "activity" || tab == "plan") {
+		s.resellerActivity(r, uid, tab, data)
+	}
+	data["V"], data["Tab"] = v, tab
 	title := "New reseller"
 	if uid != 0 {
 		title = v.Username
 	}
 	s.render(w, r, status, "reseller_form.html", title, data)
+}
+
+// resellerActivity adds a reseller's timeline, weekly totals and plan movements.
+func (s *Server) resellerActivity(r *http.Request, uid int64, tab string, data map[string]any) {
+	u := userOf(r)
+	if tab == "plan" {
+		var moves []activity.Entry
+		list, _ := s.svc.Log.Query(activity.Filter{UserID: uid}, 0, 400)
+		for _, e := range list {
+			if (e.Charge != 0 || e.Refund != 0 || e.Kind == "plan_new" || e.Kind == "plan_change" || e.Kind == "request_approved" || e.Kind == "reseller_create") && len(moves) < 25 {
+				moves = append(moves, e)
+			}
+		}
+		data["Moves"] = moves
+		return
+	}
+	// Weekly totals for the last 8 weeks.
+	start := time.Now().Truncate(24*time.Hour).AddDate(0, 0, -7*8+1)
+	weeks := make([]Week, 8)
+	for i := range weeks {
+		weeks[i].From = start.AddDate(0, 0, 7*i).Unix()
+	}
+	all, _ := s.svc.Log.Query(activity.Filter{UserID: uid, From: start.Unix()}, 0, 1<<30)
+	for _, e := range all {
+		i := int((e.At - start.Unix()) / (7 * 86400))
+		if i < 0 || i >= len(weeks) {
+			continue
+		}
+		wk := &weeks[i]
+		wk.Sold += e.Charge
+		wk.Refunded += e.Refund
+		switch {
+		case e.Result == "refused" || e.Result == "failed":
+			if e.Kind == "login_failed" {
+				wk.Failures++
+			} else {
+				wk.Refused++
+			}
+		case e.Kind == "customer_create":
+			wk.Created++
+		case e.Kind == "customer_delete":
+			wk.Deleted++
+		case e.Kind == "login" && e.ActorID == uid:
+			wk.SignIns++
+		}
+	}
+	for i, j := 0, len(weeks)-1; i < j; i, j = i+1, j-1 {
+		weeks[i], weeks[j] = weeks[j], weeks[i]
+	}
+	data["Weeks"] = weeks
+	list, more := s.svc.Log.Query(activity.Filter{UserID: uid}, 0, 50)
+	s.st.Read(func(d *store.Data) { data["Feed"] = eventRows(d, u, list) })
+	data["MoreFeed"] = more
 }
 
 func readResellerForm(r *http.Request) (*resellerValues, core.ResellerForm) {
@@ -137,20 +188,23 @@ func readResellerForm(r *http.Request) (*resellerValues, core.ResellerForm) {
 	return v, f
 }
 
+func formField(code string) string {
+	if code == "invalid_identifier" || code == "identity_conflict" {
+		return "username"
+	}
+	return fieldOf(code)
+}
+
 func (s *Server) resellerNew(w http.ResponseWriter, r *http.Request) {
 	s.resellerPage(w, r, http.StatusOK, 0, nil, nil)
 }
 
 func (s *Server) resellerCreate(w http.ResponseWriter, r *http.Request) {
 	v, f := readResellerForm(r)
-	id, err := s.svc.CreateReseller(userOf(r).ID, f)
+	id, err := s.svc.CreateReseller(who(r), f)
 	if err != nil {
 		code := core.Code(err)
-		field := fieldOf(code)
-		if code == "invalid_identifier" || code == "identity_conflict" {
-			field = "username"
-		}
-		s.resellerPage(w, r, http.StatusBadRequest, 0, v, map[string]any{"PageError": code, "Field": field})
+		s.resellerPage(w, r, http.StatusBadRequest, 0, v, map[string]any{"PageError": code, "Field": formField(code)})
 		return
 	}
 	s.redirect(w, r, "/resellers/"+strconv.FormatInt(id, 10), "reseller_created", "")
@@ -163,26 +217,22 @@ func (s *Server) resellerDetail(w http.ResponseWriter, r *http.Request) {
 func (s *Server) resellerSave(w http.ResponseWriter, r *http.Request) {
 	uid := pathID(r)
 	v, f := readResellerForm(r)
-	if err := s.svc.UpdateReseller(userOf(r).ID, uid, f); err != nil {
+	if err := s.svc.UpdateReseller(who(r), uid, f); err != nil {
 		code := core.Code(err)
-		field := fieldOf(code)
-		if code == "invalid_identifier" || code == "identity_conflict" {
-			field = "username"
-		}
-		s.resellerPage(w, r, http.StatusBadRequest, uid, v, map[string]any{"PageError": code, "Field": field})
+		s.resellerPage(w, r, http.StatusBadRequest, uid, v, map[string]any{"PageError": code, "Field": formField(code)})
 		return
 	}
 	if f.Password != "" || f.Suspended {
 		s.sessions.dropUser(uid) // a new password or a suspension signs the reseller out everywhere
 	}
-	go s.svc.Sync() // turns customers off or on in 3X-UI when the suspension changed
+	go s.svc.Refresh() // turns customers off or on in 3X-UI when the suspension changed
 	s.redirect(w, r, "/resellers/"+strconv.FormatInt(uid, 10), "saved", "")
 }
 
 func (s *Server) resellerRenew(w http.ResponseWriter, r *http.Request) {
 	uid := pathID(r)
 	at, _ := parseLocal(r.PostFormValue("expiry"))
-	if err := s.svc.RenewPlan(userOf(r).ID, uid, r.PostFormValue("volume"), at); err != nil {
+	if err := s.svc.RenewPlan(who(r), uid, r.PostFormValue("volume"), at); err != nil {
 		s.resellerPage(w, r, http.StatusBadRequest, uid, nil, map[string]any{"Tab": "plan", "RenewError": translate(core.Code(err)),
 			"NewVolume": r.PostFormValue("volume"), "NewExpiry": r.PostFormValue("expiry")})
 		return
@@ -193,7 +243,7 @@ func (s *Server) resellerRenew(w http.ResponseWriter, r *http.Request) {
 func (s *Server) resellerAdjust(w http.ResponseWriter, r *http.Request) {
 	uid := pathID(r)
 	at, _ := parseLocal(r.PostFormValue("expiry"))
-	if err := s.svc.AdjustPlan(userOf(r).ID, uid, r.PostFormValue("volume"), at); err != nil {
+	if err := s.svc.AdjustPlan(who(r), uid, r.PostFormValue("volume"), at); err != nil {
 		s.resellerPage(w, r, http.StatusBadRequest, uid, nil, map[string]any{"Tab": "plan", "AdjustError": translate(core.Code(err)),
 			"PlanVolume": r.PostFormValue("volume"), "PlanExpiry": r.PostFormValue("expiry")})
 		return
@@ -203,7 +253,7 @@ func (s *Server) resellerAdjust(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) resellerDelete(w http.ResponseWriter, r *http.Request) {
 	uid := pathID(r)
-	failed, err := s.svc.DeleteReseller(userOf(r).ID, uid)
+	failed, err := s.svc.DeleteReseller(who(r), uid)
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -215,7 +265,7 @@ func (s *Server) resellerDelete(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, "/resellers", "reseller_deleted", "")
 }
 
-// ----- Inbounds, attention, requests, activity ----------------------------------------------
+// ----- Inbounds and requests ----------------------------------------------------------------
 
 func (s *Server) inboundList(w http.ResponseWriter, r *http.Request) {
 	type row struct {
@@ -223,11 +273,12 @@ func (s *Server) inboundList(w http.ResponseWriter, r *http.Request) {
 		Customers, Resellers int
 	}
 	var rows []row
+	inbounds := s.svc.Live.Inbounds()
 	s.st.Read(func(d *store.Data) {
-		for _, ib := range d.Inbounds {
-			x := row{Inbound: *ib}
+		for _, ib := range inbounds {
+			x := row{Inbound: ib}
 			for _, c := range d.Customers {
-				if containsInt(c.Inbound, ib.ID) {
+				if rec := s.svc.Live.Client(c.Email); rec != nil && containsInt(rec.InboundIDs, ib.ID) {
 					x.Customers++
 				}
 			}
@@ -242,14 +293,36 @@ func (s *Server) inboundList(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "inbounds.html", "Inbounds", map[string]any{"Rows": rows})
 }
 
-func (s *Server) attentionPage(w http.ResponseWriter, r *http.Request) {
-	var items []AttentionItem
-	s.st.Read(func(d *store.Data) { items = attentionItems(d) })
-	s.render(w, r, http.StatusOK, "attention.html", "Needs attention", map[string]any{"Items": items})
+// RequestRow is a request waiting for the admin.
+type RequestRow struct {
+	store.Request
+	Reseller string
+	Plan     *store.Plan
+}
+
+func (s *Server) requestsPage(w http.ResponseWriter, r *http.Request) {
+	var list []RequestRow
+	s.st.Read(func(d *store.Data) {
+		for _, q := range d.Requests {
+			if q.Status != "pending" {
+				continue
+			}
+			row := RequestRow{Request: *q}
+			if u := d.User(q.UserID); u != nil {
+				row.Reseller = u.Username
+				if u.Plan != nil {
+					p := *u.Plan
+					row.Plan = &p
+				}
+			}
+			list = append(list, row)
+		}
+	})
+	s.render(w, r, http.StatusOK, "requests.html", "Requests", map[string]any{"Items": list})
 }
 
 func (s *Server) requestApprove(w http.ResponseWriter, r *http.Request) {
-	err := s.svc.DecideRequest(userOf(r).ID, pathID(r), true, r.PostFormValue("volume"), r.PostFormValue("days"), r.PostFormValue("answer"))
+	err := s.svc.DecideRequest(who(r), pathID(r), true, r.PostFormValue("volume"), r.PostFormValue("days"), r.PostFormValue("answer"))
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -258,7 +331,7 @@ func (s *Server) requestApprove(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) requestDecline(w http.ResponseWriter, r *http.Request) {
-	if err := s.svc.DecideRequest(userOf(r).ID, pathID(r), false, "", "", r.PostFormValue("answer")); err != nil {
+	if err := s.svc.DecideRequest(who(r), pathID(r), false, "", "", r.PostFormValue("answer")); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -274,43 +347,124 @@ func (s *Server) requestNew(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) requestCreate(w http.ResponseWriter, r *http.Request) {
-	days, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("days")))
-	if strings.TrimSpace(r.PostFormValue("days")) != "" && days == 0 && r.PostFormValue("days") != "0" {
+	days, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("days")))
+	if err != nil && strings.TrimSpace(r.PostFormValue("days")) != "" {
 		days = -1
 	}
-	err := s.svc.CreateRequest(userOf(r).ID, r.PostFormValue("volume"), days, r.PostFormValue("note"))
-	if err != nil {
-		code := core.Code(err)
-		s.render(w, r, http.StatusBadRequest, "request_form.html", "Request more data", map[string]any{"PageError": code,
+	if err := s.svc.CreateRequest(who(r), r.PostFormValue("volume"), days, r.PostFormValue("note")); err != nil {
+		s.render(w, r, http.StatusBadRequest, "request_form.html", "Request more data", map[string]any{"PageError": core.Code(err),
 			"Volume": r.PostFormValue("volume"), "Days": r.PostFormValue("days"), "Note": r.PostFormValue("note")})
 		return
 	}
 	s.redirect(w, r, "/", "request_sent", "")
 }
 
-var categories = [][2]string{{"", "Everything"}, {"customers", "Customers"}, {"plan", "Plans & resellers"}, {"signin", "Sign-ins"}, {"system", "System"}}
+// ----- Activity ------------------------------------------------------------------------------
+
+var categories = [][2]string{{"", "Everything"}, {"customers", "Customers"}, {"xui", "Changes in 3X-UI"}, {"plans", "Plans, resellers & requests"},
+	{"signin", "Sign-ins"}, {"system", "System"}}
+
+// activityFilter reads the filters of the Activity page.
+func activityFilter(r *http.Request) (activity.Filter, url.Values) {
+	q := r.URL.Query()
+	f := activity.Filter{Category: q.Get("type"), Customer: strings.ToLower(strings.TrimSpace(q.Get("customer"))), Text: strings.TrimSpace(q.Get("q"))}
+	f.UserID, _ = strconv.ParseInt(q.Get("reseller"), 10, 64)
+	f.From = parseDay(q.Get("from"))
+	if to := parseDay(q.Get("to")); to != 0 {
+		f.To = to + 86400
+	}
+	keep := url.Values{}
+	for _, k := range []string{"type", "customer", "q", "reseller", "from", "to", "problems"} {
+		if v := q.Get(k); v != "" {
+			keep.Set(k, v)
+		}
+	}
+	return f, keep
+}
 
 func (s *Server) activityPage(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
 	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	if page < 1 {
-		page = 1
-	}
-	cat := r.URL.Query().Get("type")
-	reseller, _ := strconv.ParseInt(r.URL.Query().Get("reseller"), 10, 64)
-	data := map[string]any{"Page": page, "Type": cat, "Reseller": reseller, "Categories": categories}
-	s.st.Read(func(d *store.Data) {
-		rows, more := events(d, u, cat, reseller, (page-1)*50, 50)
-		data["Feed"], data["HasNext"] = rows, more
-		if u.IsAdmin() {
-			var list []store.User
-			for _, x := range d.Resellers() {
-				list = append(list, *x)
+	page = max(page, 1)
+	f, keep := activityFilter(r)
+	f = visibleFilter(u, f)
+	problems := r.URL.Query().Get("problems") == "1"
+	var list []activity.Entry
+	var more bool
+	if problems {
+		all, _ := s.svc.Log.Query(f, 0, (page)*100+1)
+		var bad []activity.Entry
+		for _, e := range all {
+			if e.Result != "" || e.Flag != "" {
+				bad = append(bad, e)
 			}
-			data["Resellers"] = list
+		}
+		from := min((page-1)*100, len(bad))
+		to := min(from+100, len(bad))
+		list, more = bad[from:to], len(bad) > to
+	} else {
+		list, more = s.svc.Log.Query(f, (page-1)*100, 100)
+	}
+	data := map[string]any{"Page": page, "HasNext": more, "Categories": categories, "F": r.URL.Query(), "Keep": keep.Encode(), "Problems": problems}
+	s.st.Read(func(d *store.Data) {
+		data["Feed"] = eventRows(d, u, list)
+		if u.IsAdmin() {
+			var resellers []store.User
+			for _, x := range d.Resellers() {
+				resellers = append(resellers, *x)
+			}
+			data["Resellers"] = resellers
 		}
 	})
 	s.render(w, r, http.StatusOK, "activity.html", "Activity", data)
+}
+
+// activityCSV exports the filtered activity log as a spreadsheet file.
+func (s *Server) activityCSV(w http.ResponseWriter, r *http.Request) {
+	u := userOf(r)
+	f, _ := activityFilter(r)
+	f = visibleFilter(u, f)
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="relay-activity-%s.csv"`, time.Now().Format("2006-01-02")))
+	w.Write([]byte("\xef\xbb\xbf")) // so Excel reads UTF-8
+	out := csv.NewWriter(w)
+	out.Write([]string{"Time", "Who", "Role", "IP", "Reseller", "Customer", "What", "Changes", "Charged GB", "Returned GB", "Plan left GB", "Result", "Reason"})
+	gb := func(b int64) string {
+		if b == 0 {
+			return ""
+		}
+		return core.GBText(b)
+	}
+	s.svc.Log.Each(f, func(e activity.Entry) {
+		var changes []string
+		for _, c := range e.Changes {
+			changes = append(changes, fmt.Sprintf("%s: %s → %s", c[0], c[1], c[2]))
+		}
+		ip := e.IP
+		if !u.IsAdmin() && e.ActorID != u.ID {
+			ip = ""
+		}
+		leftText := ""
+		if e.Left != nil {
+			leftText = core.GBText(*e.Left)
+		}
+		result := e.Result
+		if result == "" {
+			result = "done"
+		}
+		out.Write([]string{time.Unix(e.At, 0).Format("2006-01-02 15:04:05"), firstNonEmpty(e.Actor, "Relay"), e.Role, ip, e.Owner, e.Customer,
+			strings.ReplaceAll(e.Text, "**", ""), strings.Join(changes, "; "), gb(e.Charge), gb(e.Refund), leftText, result, e.Reason})
+	})
+	out.Flush()
+}
+
+func firstNonEmpty(v ...string) string {
+	for _, s := range v {
+		if s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // ----- Settings -------------------------------------------------------------------------------
@@ -320,31 +474,29 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request, status int, data map[string]any) {
+	st := s.svc.Live.Status()
+	data["XUIMode"], data["XUIVersion"] = st.Mode, st.Version
 	s.st.Read(func(d *store.Data) {
-		st := d.Settings
 		set := func(k string, v any) {
 			if _, ok := data[k]; !ok {
 				data[k] = v
 			}
 		}
-		set("SubURL", st.SubURL)
-		set("XUIURL", st.XUIURL)
-		set("XUIUser", st.XUIUser)
-		data["HasToken"] = st.XUIToken != ""
-		data["Mode"] = st.RemoteChanges
-		data["TelegramOn"] = st.TelegramOn
-		data["HasBotToken"] = st.TelegramToken != ""
-		set("ReportHour", strconv.Itoa(st.ReportHour))
-		set("BackupTime", st.BackupTime)
-		data["BotError"] = d.State.TelegramError
-		data["LastBackup"] = d.State.LastBackupDay
-		data["BackupError"] = d.State.LastBackupError
-		data["XUIMode"], data["XUIVersion"] = d.State.XUIMode, d.State.XUIVersion
+		cfg := d.Settings
+		set("SubURL", cfg.SubURL)
+		set("XUIURL", cfg.XUIURL)
+		set("XUIUser", cfg.XUIUser)
+		set("ReportHour", strconv.Itoa(cfg.ReportHour))
+		set("BackupTime", cfg.BackupTime)
+		set("LogDays", strconv.Itoa(cfg.LogDays))
+		data["HasToken"] = cfg.XUIToken != ""
+		data["TelegramOn"], data["HasBotToken"] = cfg.TelegramOn, cfg.TelegramToken != ""
+		data["BotError"], data["LastBackup"], data["BackupError"] = d.State.TelegramError, d.State.LastBackupDay, d.State.LastBackupError
 		if me := d.User(userOf(r).ID); me != nil {
 			data["Linked"] = me.Telegram != nil
 		}
 		data["DataPath"] = s.st.Path()
-		data["Example"] = core.SubscriptionLink(st.SubURL, "SUBSCRIPTION-ID")
+		data["Example"] = core.SubscriptionLink(cfg.SubURL, "SUBSCRIPTION-ID")
 	})
 	data["BotName"] = s.bot.BotName()
 	s.render(w, r, status, "settings.html", "Settings", data)
@@ -359,8 +511,7 @@ func (s *Server) settingsSubscription(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	err := s.svc.SaveSettings(userOf(r).ID, "subscription address", func(st *store.Settings) error { st.SubURL = value; return nil })
-	if err != nil {
+	if err := s.svc.SaveSettings(who(r), "subscription address", func(st *store.Settings) error { st.SubURL = value; return nil }); err != nil {
 		s.fail(w, r, err)
 		return
 	}
@@ -370,24 +521,25 @@ func (s *Server) settingsSubscription(w http.ResponseWriter, r *http.Request) {
 func (s *Server) settingsXUI(w http.ResponseWriter, r *http.Request) {
 	f := core.ConnectionForm{URL: r.PostFormValue("xui_url"), Token: strings.TrimSpace(r.PostFormValue("xui_token")),
 		Username: strings.TrimSpace(r.PostFormValue("xui_user")), Password: r.PostFormValue("xui_password")}
-	if err := s.svc.SaveConnection(userOf(r).ID, f); err != nil {
+	if err := s.svc.SaveConnection(who(r), f); err != nil {
 		s.settings(w, r, http.StatusBadRequest, map[string]any{"PageError": core.Code(err), "XUIURL": f.URL, "XUIUser": f.Username})
 		return
 	}
-	go s.svc.Sync()
+	go s.svc.Refresh()
 	s.redirect(w, r, "/settings", "xui_saved", "")
 }
 
-func (s *Server) settingsRemoteChanges(w http.ResponseWriter, r *http.Request) {
-	mode := r.PostFormValue("mode")
-	if mode != "ask" {
-		mode = "auto"
+func (s *Server) settingsLog(w http.ResponseWriter, r *http.Request) {
+	days, err := strconv.Atoi(strings.TrimSpace(r.PostFormValue("log_days")))
+	if err != nil || days < 7 || days > 3650 {
+		s.settings(w, r, http.StatusBadRequest, map[string]any{"PageError": "invalid_log_days", "LogDays": r.PostFormValue("log_days")})
+		return
 	}
-	if err := s.svc.SaveSettings(userOf(r).ID, "changes made in 3X-UI", func(st *store.Settings) error { st.RemoteChanges = mode; return nil }); err != nil {
+	if err := s.svc.SaveSettings(who(r), "activity log", func(st *store.Settings) error { st.LogDays = days; return nil }); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	go s.svc.Sync()
+	s.svc.Log.SetKeepDays(days)
 	s.redirect(w, r, "/settings", "saved", "")
 }
 
@@ -411,7 +563,7 @@ func (s *Server) settingsTelegram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	on := r.PostFormValue("enabled") == "on"
-	err = s.svc.SaveSettings(userOf(r).ID, "Telegram", func(st *store.Settings) error {
+	err = s.svc.SaveSettings(who(r), "Telegram", func(st *store.Settings) error {
 		st.TelegramOn, st.ReportHour, st.BackupTime = on, hour, backup
 		if token != "" && token != st.TelegramToken {
 			st.TelegramToken = token
@@ -459,15 +611,14 @@ func (s *Server) backupToTelegram(w http.ResponseWriter, r *http.Request) {
 
 // backupDownload gives the admin the whole data file (to move Relay to another server).
 func (s *Server) backupDownload(w http.ResponseWriter, r *http.Request) {
-	raw := s.st.Snapshot()
 	name := fmt.Sprintf("relay-backup-%s.json", time.Now().Format("2006-01-02-1504"))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
-	w.Write(raw)
+	w.Write(s.st.Snapshot())
 }
 
 func (s *Server) removeMissing(w http.ResponseWriter, r *http.Request) {
-	if err := s.svc.RemoveMissing(userOf(r).ID); err != nil {
+	if err := s.svc.RemoveMissing(who(r)); err != nil {
 		s.fail(w, r, err)
 		return
 	}

@@ -1,10 +1,11 @@
 // Package core holds Relay's rules: resellers and their plans, customers,
-// refunds, and keeping Relay and 3X-UI in step.
+// refunds, and the link to 3X-UI.
 //
-// All data lives in the store. Rules that only touch Relay's data run inside
-// one Store.Update, so they are all-or-nothing. Rules that also change 3X-UI
-// work in three steps: check and hold the data under the lock, talk to 3X-UI
-// without the lock, then record the result under the lock again.
+// 3X-UI is the only source of truth for clients. Relay never keeps a copy of
+// a client's settings: to change a customer it reads that client from 3X-UI,
+// changes only what the person changed, sends it, and records the cost. What
+// 3X-UI reports (usage, online status, end dates) is kept in memory (Live)
+// and refreshed every minute; it is never written to disk.
 package core
 
 import (
@@ -18,15 +19,13 @@ import (
 	"sync"
 	"time"
 
+	"relay/activity"
 	"relay/store"
 	"relay/xui"
 )
 
 // AdminGroup is the 3X-UI client group of customers the admin creates directly.
 const AdminGroup = "RelayPanel"
-
-// UndoDays is how long a change accepted from 3X-UI can be undone.
-const UndoDays = 7
 
 // RuleError is a rule that stopped an action. Code is a message key.
 type RuleError struct {
@@ -54,21 +53,41 @@ func Code(err error) string {
 	return "error"
 }
 
-// Service is Relay's rules, working on one store and one 3X-UI panel.
-type Service struct {
-	Store  *store.Store
-	syncMu sync.Mutex // one full sync at a time
-	xuiMu  sync.Mutex
-	remote *xui.Client
-	// Clock returns the time; tests replace it.
-	Clock func() time.Time
-	// Transport is used for new 3X-UI connections when set (tests).
-	Transport http.RoundTripper
+// Who is the person doing something, and from where.
+type Who struct {
+	ID int64
+	IP string
 }
 
-// New makes a service.
-func New(st *store.Store) *Service {
-	s := &Service{Store: st, Clock: time.Now}
+// Service is Relay's rules, working on one store, one activity log and one 3X-UI.
+type Service struct {
+	Store *store.Store
+	Log   *activity.Log
+	Live  *Live
+	// Clock returns the time; tests replace it.
+	Clock func() time.Time
+	// Transport is used for 3X-UI connections when set (tests).
+	Transport http.RoundTripper
+
+	xuiMu  sync.Mutex
+	remote *xui.Client
+
+	locks sync.Map // customer email -> *sync.Mutex: one change per customer at a time
+	rf    refreshState
+}
+
+// New makes a service. Call Connect after setting Transport (tests).
+func New(st *store.Store, log *activity.Log) *Service {
+	s := &Service{Store: st, Log: log, Live: newLive(), Clock: time.Now}
+	// Nothing is being sent to 3X-UI at start: forget holds of an earlier run.
+	st.Update(func(d *store.Data) error {
+		for _, u := range d.Users {
+			if u.Plan != nil {
+				u.Plan.Held = 0
+			}
+		}
+		return nil
+	})
 	s.Connect()
 	return s
 }
@@ -101,6 +120,58 @@ func (s *Service) Remote() *xui.Client {
 	return s.remote
 }
 
+// lock serializes changes of one customer.
+func (s *Service) lock(email string) func() {
+	m, _ := s.locks.LoadOrStore(email, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+// ----- Activity log ---------------------------------------------------------------
+
+// logged is an activity entry being written; fill in what applies.
+type logged = activity.Entry
+
+// record writes an activity entry. who may be nil (Relay itself).
+func (s *Service) record(d *store.Data, who *Who, e logged) {
+	if who != nil {
+		e.IP = who.IP
+		if u := d.User(who.ID); u != nil {
+			e.ActorID, e.Actor, e.Role = u.ID, u.Username, u.Role
+		}
+	}
+	if e.OwnerID != 0 {
+		switch u := d.User(e.OwnerID); {
+		case u == nil:
+		case u.IsAdmin():
+			e.OwnerID, e.Owner = 0, "" // about the admin's own customer: not a reseller matter
+		case e.Owner == "":
+			e.Owner = u.Username
+		}
+	}
+	if s.Log != nil {
+		s.Log.Add(e)
+	}
+}
+
+// left is a plan's balance for the log.
+func left(u *store.User) *int64 {
+	if u == nil || u.IsAdmin() || u.Plan == nil {
+		return nil
+	}
+	v := u.Plan.Left()
+	return &v
+}
+
+// ownerOf is the reseller an action of u concerns (0 for the admin).
+func ownerOf(u *store.User) int64 {
+	if u == nil || u.IsAdmin() {
+		return 0
+	}
+	return u.ID
+}
+
 // ----- Small helpers -------------------------------------------------------------
 
 var identifierRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_.@-]{1,63}$`)
@@ -130,14 +201,26 @@ func Volume(value string) (int64, error) {
 
 // GBText shows bytes as GB, e.g. "12.5".
 func GBText(b int64) string {
-	v := float64(b) / float64(store.GB)
-	s := fmt.Sprintf("%.2f", v)
+	s := fmt.Sprintf("%.2f", float64(b)/float64(store.GB))
 	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
 	if s == "-0" {
 		s = "0"
 	}
 	return s
 }
+
+// ExpiryText describes a 3X-UI expiry value (ms; negative = days after first use).
+func ExpiryText(ms int64) string {
+	switch {
+	case ms == 0:
+		return "Never"
+	case ms < 0:
+		return fmt.Sprintf("%d days from first use", -ms/86400000)
+	}
+	return time.UnixMilli(ms).Format("2006-01-02 15:04")
+}
+
+func dateText(unix int64) string { return ExpiryText(unix * 1000) }
 
 func sortedUnique(ids []int) []int {
 	seen := map[int]bool{}
@@ -188,51 +271,24 @@ func min64(a, b int64) int64 {
 	return b
 }
 
-// ----- Activity log ---------------------------------------------------------------
-
-// logEvent adds a line to the activity log. text has no actor; **bold** marks names.
-func (s *Service) logEvent(d *store.Data, actor *store.User, kind, text, link string, ownerID, customerID int64) {
-	cat, icon, tone := eventStyle(kind)
-	e := &store.Event{ID: d.NewID(), At: s.now(), Kind: kind, Category: cat, Icon: icon, Tone: tone, Text: text,
-		Link: link, OwnerID: ownerID, CustomerID: customerID}
-	if actor != nil {
-		e.ActorID, e.ActorName = actor.ID, actor.Username
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
 	}
-	d.Events = append(d.Events, e)
+	return ""
 }
 
-// eventStyle picks the category, icon and colour of an activity line.
-func eventStyle(kind string) (cat, icon, tone string) {
-	switch kind {
-	case "customer_create":
-		return "customers", "plus", "success"
-	case "customer_update", "bulk":
-		return "customers", "edit", "info"
-	case "customer_delete", "customer_missing", "customer_lost":
-		return "customers", "trash", "danger"
-	case "customer_changed", "customer_accept", "customer_undo", "customer_waiting":
-		return "customers", "sync", "info"
-	case "reseller_create", "reseller_update", "reseller_delete":
-		return "plan", "user", "info"
-	case "plan_new", "plan_change", "request_new", "request_approved", "request_declined":
-		return "plan", "plan", "success"
-	case "login", "logout", "password_change", "password_reset", "telegram_linked":
-		return "signin", "login", "info"
-	case "inbound_removed", "sync_error":
-		return "system", "server", "warning"
+func limitText(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return s[:n]
 	}
-	return "system", "dot", "info"
+	return s
 }
 
-func (s *Service) addMove(d *store.Data, userID int64, kind string, amount int64, customer string, by *store.User) {
-	m := &store.Move{At: s.now(), UserID: userID, Kind: kind, Amount: amount, Customer: customer, By: "Relay"}
-	if by != nil {
-		m.By = by.Username
-	}
-	d.Moves = append(d.Moves, m)
-}
-
-// actorOK finds the user doing something and checks they may act.
+// actorOK finds the person doing something and checks they may act.
 func actorOK(d *store.Data, id int64) (*store.User, error) {
 	u := d.User(id)
 	if u == nil || u.Suspended {
@@ -250,4 +306,13 @@ func adminOK(d *store.Data, id int64) (*store.User, error) {
 		return nil, ErrStatus("forbidden", 403)
 	}
 	return u, nil
+}
+
+// owned finds a customer the actor may manage.
+func owned(d *store.Data, actor *store.User, cid int64) (*store.Customer, error) {
+	c := d.Customer(cid)
+	if c == nil || (!actor.IsAdmin() && c.OwnerID != actor.ID) {
+		return nil, ErrStatus("not_found", 404)
+	}
+	return c, nil
 }

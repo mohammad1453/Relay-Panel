@@ -49,10 +49,10 @@
     <tbody>{{range .D.Rows}}
     <tr>
       <td class="pick"><input type="checkbox" name="ids" value="{{.ID}}" aria-label="Select {{.Email}}"></td>
-      <td data-label="Customer"><a class="strong" href="{{u "/customers/"}}{{.ID}}">{{.Email}}</a>{{if and .Online .Fresh}} <span class="dot-online" title="Online"></span>{{end}}{{if .Comment}}<small class="sub">{{.Comment}}</small>{{end}}</td>
-      <td data-label="Status">{{template "tag" .}}</td>
-      <td data-label="Usage" class="usage"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Limit}} GB</span></span>{{template "bar" .Percent}}</td>
-      <td data-label="Ends"><span title="{{if gt .Expiry 0}}{{date (ms .Expiry)}}{{end}}">{{expiry .Expiry}}</span></td>
+      <td data-label="Customer" data-live="n{{.ID}}"><a class="strong" href="{{u "/customers/"}}{{.ID}}">{{.Email}}</a>{{if .Online}} <span class="dot-online" title="Online"></span>{{end}}{{if .Comment}}<small class="sub">{{.Comment}}</small>{{end}}</td>
+      <td data-label="Status" data-live="s{{.ID}}">{{template "tag" .}}</td>
+      <td data-label="Usage" class="usage" data-live="u{{.ID}}"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Limit}} GB</span></span>{{template "bar" .Percent}}</td>
+      <td data-label="Ends" data-live="e{{.ID}}"><span title="{{if gt .Expiry 0}}{{date (ms .Expiry)}}{{end}}">{{expiry .Expiry}}</span></td>
       {{if $p.User.IsAdmin}}<td data-label="Reseller">{{if .AdminOwned}}<span class="muted">Admin</span>{{else}}<a href="{{u "/resellers/"}}{{.OwnerID}}">{{.Owner}}</a>{{end}}</td>{{end}}
       <td data-label="Inbounds"><span class="chips">{{range .Inbounds}}<span class="chip">{{.}}</span>{{end}}</span></td>
     </tr>{{end}}</tbody>

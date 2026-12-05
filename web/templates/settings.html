@@ -28,11 +28,10 @@
 </section>
 
 <section class="card">
-  <header class="card-head"><h2>Changes made in 3X-UI</h2></header>
-  <p class="muted">What Relay does when a customer is edited directly in 3X-UI.</p>
-  <form method="post" action="{{u "/settings/remote-changes"}}" class="stack">{{template "csrf" .}}
-    <label class="radio"><input type="radio" name="mode" value="auto"{{if ne .D.Mode "ask"}} checked{{end}}><span><b>3X-UI wins</b> <small class="muted">— copy the change at once, tell you and the reseller, and keep an Undo for 7 days. Free for the reseller.</small></span></label>
-    <label class="radio"><input type="radio" name="mode" value="ask"{{if eq .D.Mode "ask"}} checked{{end}}><span><b>Ask me first</b> <small class="muted">— pause the customer until you accept it under Needs attention.</small></span></label>
+  <header class="card-head"><h2>Activity log</h2></header>
+  <p class="muted">Every action is logged with who, when, IP address, what changed and what it cost. Older entries are removed after this many days.</p>
+  <form method="post" action="{{u "/settings/log"}}" class="stack">{{template "csrf" .}}
+    <label class="field"><span>Keep for</span><span class="suffix"><input name="log_days" type="number" min="7" max="3650" value="{{.D.LogDays}}"><span>days</span></span></label>
     <div><button class="btn btn-primary" data-busy>Save</button></div>
   </form>
 </section>

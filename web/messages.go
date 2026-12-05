@@ -7,8 +7,8 @@ var messages = map[string]string{
 	// Statuses
 	"active": "Active", "disabled": "Off", "expired": "Expired", "suspended": "Suspended", "online": "Online", "offline": "Offline",
 	"setting_up": "Setting up", "updating": "Updating", "deleting": "Deleting", "out_of_data": "Out of data", "expiring": "Expiring soon",
-	"needs_attention": "Needs attention", "no_plan": "No plan", "plan_expired_tag": "Plan ended", "pending": "Waiting",
-	"approved": "Approved", "declined": "Declined", "unknown": "Unknown",
+	"no_plan": "No plan", "plan_expired_tag": "Plan ended", "pending": "Waiting",
+	"unknown": "Not in 3X-UI", "approved": "Approved", "declined": "Declined",
 
 	// Done (green)
 	"saved": "Changes saved.", "synced": "Sync finished.",
@@ -80,10 +80,11 @@ var messages = map[string]string{
 	"invalid_xui_url":         "Enter the 3X-UI address with its web path, e.g. http://127.0.0.1:2053/abc/",
 	"xui_needs_https":         "3X-UI on another server needs an https:// address. If it runs on this server, use http://127.0.0.1:PORT/PATH/",
 	"bulk_nothing":            "Nothing to change for these customers.",
+	"invalid_log_days":        "Keep the log between 7 and 3650 days.",
 	"backup_failed":           "The backup could not be sent. Check the Telegram settings and try again.",
 
 	// Bulk reasons
-	"bulk_in_progress": "another change is still running", "bulk_attention": "needs the admin first",
+	"bulk_missing":         "not found in 3X-UI",
 	"bulk_owner_suspended": "the reseller is suspended", "bulk_plan_expired": "the reseller's plan has ended",
 	"bulk_already": "already like that", "bulk_different_protocol": "uses a different protocol",
 	"bulk_not_on_inbound": "isn't on these inbounds", "bulk_last_inbound": "would have no inbound left",

@@ -218,11 +218,15 @@ func Status(version string) error {
 	}
 	say("Panel:     %s", PanelURL(d.Settings))
 	say("Data:      %s (%d KB) · %d resellers · %d customers", DataFile, len(raw)/1024, len(d.Resellers()), len(d.Customers))
-	if d.State.SyncOK > 0 {
-		say("3X-UI:     %s, last sync %s", firstNonEmpty(d.State.XUIVersion, "connected"), time.Unix(d.State.SyncOK, 0).Format("2006-01-02 15:04:05"))
+	if info, err := os.Stat(LogFile); err == nil {
+		say("Activity:  %s (%d KB, kept %d days)", LogFile, info.Size()/1024, d.Settings.LogDays)
 	}
-	if d.State.SyncError != "" && d.State.SyncErrorAt >= d.State.SyncOK {
-		warn("3X-UI is failing: %s", d.State.SyncError)
+	if h, err := health(d.Settings); err != nil {
+		warn("The panel does not answer: %v", err)
+	} else if h.Failing {
+		warn("3X-UI is failing: %s", h.Error)
+	} else if h.OK > 0 {
+		say("3X-UI:     %s, last read %s", firstNonEmpty(h.Version, "connected"), time.Unix(h.OK, 0).Format("2006-01-02 15:04:05"))
 	}
 	if d.State.LastBackupDay != "" {
 		say("Telegram backup: last sent %s", d.State.LastBackupDay)

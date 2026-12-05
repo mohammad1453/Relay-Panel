@@ -13,12 +13,8 @@ import (
 	"time"
 )
 
-// Limits that keep the file small. Old entries are dropped first.
-const (
-	maxEvents = 5000
-	maxMoves  = 5000
-	maxJobs   = 30
-)
+// Bulk jobs kept for their result page; older ones are dropped.
+const maxJobs = 30
 
 // Store is the data file plus the copy in memory.
 //
@@ -60,7 +56,7 @@ func Open(path string) (*Store, error) {
 func New() *Data {
 	return &Data{
 		Format:   FormatVersion,
-		Settings: Settings{RemoteChanges: "auto", ReportHour: 9, BackupTime: "04:00"},
+		Settings: Settings{ReportHour: 9, BackupTime: "04:00", LogDays: 365},
 		Notified: map[string]int64{},
 		NextID:   1,
 	}
@@ -92,6 +88,9 @@ func Decode(raw []byte) (*Data, error) {
 		return nil, fmt.Errorf("this data file was written by a newer Relay (format %d); update Relay first", d.Format)
 	}
 	d.Format = FormatVersion
+	if d.Settings.LogDays <= 0 {
+		d.Settings.LogDays = 365
+	}
 	if d.Notified == nil {
 		d.Notified = map[string]int64{}
 	}
@@ -260,12 +259,6 @@ func (s *Store) Replace(d *Data) error {
 }
 
 func trim(d *Data) {
-	if n := len(d.Events); n > maxEvents {
-		d.Events = append([]*Event(nil), d.Events[n-maxEvents:]...)
-	}
-	if n := len(d.Moves); n > maxMoves {
-		d.Moves = append([]*Move(nil), d.Moves[n-maxMoves:]...)
-	}
 	if n := len(d.Jobs); n > maxJobs {
 		d.Jobs = append([]*Job(nil), d.Jobs[n-maxJobs:]...)
 	}
@@ -275,7 +268,7 @@ func trim(d *Data) {
 			delete(d.Notified, k)
 		}
 	}
-	// Answered requests older than 90 days are only history.
+	// Answered requests older than 90 days are only history (the activity log has them).
 	keep := d.Requests[:0]
 	for _, r := range d.Requests {
 		if r.Status == "pending" || r.Created > time.Now().Add(-90*24*time.Hour).Unix() {
@@ -401,16 +394,6 @@ func (d *Data) RemoveCustomer(id int64) {
 		d.Customers[i] = nil
 	}
 	d.Customers = out
-}
-
-// Inbound finds an inbound by ID.
-func (d *Data) Inbound(id int) *Inbound {
-	for _, ib := range d.Inbounds {
-		if ib.ID == id {
-			return ib
-		}
-	}
-	return nil
 }
 
 // Request finds a request by ID.

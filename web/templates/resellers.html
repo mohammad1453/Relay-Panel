@@ -15,7 +15,7 @@
 <div class="card flush">
 <table class="table table-cards">
   <thead><tr><th>Reseller</th><th>Plan</th><th>Ends</th><th class="num">Customers</th><th>Last sign-in</th></tr></thead>
-  <tbody>{{range .D.Rows}}
+  <tbody data-live="rows">{{range .D.Rows}}
   <tr>
     <td data-label="Reseller"><a class="strong" href="{{u "/resellers/"}}{{.ID}}">{{.Username}}</a> {{if .Suspended}}<span class="tag tag-muted">Suspended</span>{{else if not .Active}}<span class="tag tag-danger">Plan ended</span>{{end}}<small class="sub">Group {{.Tag}}</small></td>
     <td data-label="Plan" class="usage"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Plan.Size}} GB</span></span>{{template "bar" .Percent}}</td>

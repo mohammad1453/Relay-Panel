@@ -27,6 +27,15 @@ func randomToken(n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// who is the signed-in person and their IP address, for the activity log.
+func who(r *http.Request) core.Who {
+	w := core.Who{IP: clientIP(r)}
+	if u := userOf(r); u != nil {
+		w.ID = u.ID
+	}
+	return w
+}
+
 // Page is what every template gets.
 type Page struct {
 	Title     string
@@ -40,8 +49,13 @@ type Page struct {
 	Attention int
 	Version   string
 	Now       int64
+	Live      bool // the page updates its numbers by itself
 	D         map[string]any
 }
+
+// livePages update their numbers every few seconds while open. They must
+// have no side effects when loaded (no 3X-UI calls, no log entries).
+var livePages = map[string]bool{"dashboard.html": true, "customers.html": true, "customer_detail.html": true, "resellers.html": true}
 
 // SyncInfo is the 3X-UI connection badge.
 type SyncInfo struct {
@@ -78,6 +92,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	if p.D == nil {
 		p.D = map[string]any{}
 	}
+	p.Live = status == http.StatusOK && livePages[name]
 	if m := r.URL.Query().Get("msg"); known(m) {
 		p.Msg = translate(m)
 	}
@@ -99,10 +114,16 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 		p.Err += " 3X-UI said: “" + why + "”"
 	}
 	if p.User != nil {
+		st := s.svc.Live.Status()
+		p.Sync = SyncInfo{OK: st.OK, Failing: st.Failing, Code: st.Code}
 		s.st.Read(func(d *store.Data) {
-			p.Sync = SyncInfo{Missing: d.State.MissingHold, OK: d.State.SyncOK, Failing: d.State.SyncError != "" && d.State.SyncErrorAt >= d.State.SyncOK, Code: d.State.SyncError}
+			p.Sync.Missing = d.State.MissingHold
 			if p.User.IsAdmin() {
-				p.Attention = len(attentionItems(d))
+				for _, r := range d.Requests {
+					if r.Status == "pending" {
+						p.Attention++
+					}
+				}
 			}
 		})
 	}
@@ -134,6 +155,7 @@ func (s *Server) funcs() template.FuncMap {
 			return time.Unix(unix, 0).Format("2006-01-02 15:04")
 		},
 		"rel":  relative,
+		"day":  func(unix int64) string { return time.Unix(unix, 0).Format("2006-01-02") },
 		"ms":   func(ms int64) int64 { return ms / 1000 },
 		"list": func(v ...int) []int { return v },
 		"pairs": func(v ...string) [][2]string {
@@ -173,9 +195,15 @@ func (s *Server) funcs() template.FuncMap {
 			}
 			return m
 		},
-		"add":     func(a, b int) int { return a + b },
-		"sub":     func(a, b int) int { return a - b },
-		"deref":   func(b *bool) bool { return b != nil && *b },
+		"add":   func(a, b int) int { return a + b },
+		"sub":   func(a, b int) int { return a - b },
+		"deref": func(b *bool) bool { return b != nil && *b },
+		"deref64": func(v *int64) int64 {
+			if v == nil {
+				return 0
+			}
+			return *v
+		},
 		"initial": func(s string) string { return strings.ToUpper(string([]rune(s + "?")[0])) },
 		"active":  func(cur, prefix string) bool { return cur == prefix || prefix != "/" && strings.HasPrefix(cur, prefix) },
 		"plural": func(n int, one, many string) string {

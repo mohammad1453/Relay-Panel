@@ -30,44 +30,63 @@ func (s *Service) Bootstrap(username, password string) error {
 	})
 }
 
-// Login checks a username and password. It returns the user ID, or 0.
-func (s *Service) Login(username, password string) int64 {
+// Login checks a username and password and logs the attempt. It returns the user ID, or 0.
+func (s *Service) Login(username, password, ip string) int64 {
+	username = strings.ToLower(strings.TrimSpace(username))
 	var hash string
 	var id int64
 	s.Store.Read(func(d *store.Data) {
-		if u := d.UserByName(strings.ToLower(strings.TrimSpace(username))); u != nil && !u.Suspended {
+		if u := d.UserByName(username); u != nil && !u.Suspended {
 			hash, id = u.PasswordHash, u.ID
 		}
 	})
+	ok := hash != "" && CheckPassword(hash, password)
 	if hash == "" {
 		CheckPassword(dummyHash, password) // same time as a real check
+	}
+	if !ok {
+		s.Store.Read(func(d *store.Data) {
+			e := logged{Kind: "login_failed", IP: ip, Actor: limitText(username, 64), Result: "failed",
+				Text: fmt.Sprintf("failed sign-in as **%s**", limitText(username, 64))}
+			if u := d.UserByName(username); u != nil {
+				e.OwnerID = ownerOf(u)
+				if u.Suspended {
+					e.Reason = "account suspended"
+				} else {
+					e.Reason = "wrong password"
+				}
+			} else {
+				e.Reason = "no such user"
+			}
+			s.record(d, nil, e)
+		})
 		return 0
 	}
-	if !CheckPassword(hash, password) {
-		return 0
-	}
+	who := Who{ID: id, IP: ip}
 	s.Store.Update(func(d *store.Data) error {
 		if u := d.User(id); u != nil {
 			u.LastLogin = s.now()
-			s.logEvent(d, u, "login", "signed in", "", ownerOf(u), 0)
+			s.record(d, &who, logged{Kind: "login", OwnerID: ownerOf(u), Text: "signed in"})
 		}
 		return nil
 	})
 	return id
 }
 
-func ownerOf(u *store.User) int64 {
-	if u.IsAdmin() {
-		return 0
-	}
-	return u.ID
+// Logout logs a sign-out.
+func (s *Service) Logout(who Who) {
+	s.Store.Read(func(d *store.Data) {
+		if u := d.User(who.ID); u != nil {
+			s.record(d, &who, logged{Kind: "logout", OwnerID: ownerOf(u), Text: "signed out"})
+		}
+	})
 }
 
 // ChangePassword sets a user's own new password.
-func (s *Service) ChangePassword(userID int64, current, next string) error {
+func (s *Service) ChangePassword(who Who, current, next string) error {
 	var hash string
 	s.Store.Read(func(d *store.Data) {
-		if u := d.User(userID); u != nil {
+		if u := d.User(who.ID); u != nil {
 			hash = u.PasswordHash
 		}
 	})
@@ -79,12 +98,12 @@ func (s *Service) ChangePassword(userID int64, current, next string) error {
 		return err
 	}
 	return s.Store.Update(func(d *store.Data) error {
-		u := d.User(userID)
+		u := d.User(who.ID)
 		if u == nil {
 			return ErrStatus("not_found", 404)
 		}
 		u.PasswordHash, u.MustChange = newHash, false
-		s.logEvent(d, u, "password_change", "changed their password", "", ownerOf(u), 0)
+		s.record(d, &who, logged{Kind: "password_change", OwnerID: ownerOf(u), Text: "changed their password"})
 		return nil
 	})
 }
@@ -101,7 +120,7 @@ func (s *Service) ResetPassword(username, password string) error {
 			return Err("not_found")
 		}
 		u.PasswordHash, u.MustChange, u.Suspended = hash, true, false
-		s.logEvent(d, nil, "password_reset", fmt.Sprintf("reset the password of **%s** from the server", u.Username), "", ownerOf(u), 0)
+		s.record(d, nil, logged{Kind: "password_reset", OwnerID: ownerOf(u), Text: fmt.Sprintf("the password of **%s** was reset from the server console", u.Username)})
 		return nil
 	})
 }
@@ -121,16 +140,13 @@ type ResellerForm struct {
 }
 
 // CreateReseller adds a reseller with a first plan.
-func (s *Service) CreateReseller(actorID int64, f ResellerForm) (int64, error) {
+func (s *Service) CreateReseller(who Who, f ResellerForm) (int64, error) {
 	name, err := Identifier(f.Username)
 	if err != nil {
 		return 0, err
 	}
 	tag, err := Identifier(f.Tag)
-	if err != nil {
-		return 0, Err("invalid_tag")
-	}
-	if strings.EqualFold(tag, AdminGroup) {
+	if err != nil || strings.EqualFold(tag, AdminGroup) {
 		return 0, Err("invalid_tag")
 	}
 	size, err := Volume(f.Volume)
@@ -149,37 +165,34 @@ func (s *Service) CreateReseller(actorID int64, f ResellerForm) (int64, error) {
 	}
 	var id int64
 	err = s.Store.Update(func(d *store.Data) error {
-		actor, err := adminOK(d, actorID)
-		if err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		for _, u := range d.Users {
 			if u.Username == name {
 				return Err("identity_conflict")
 			}
-			if u.Tag == tag && tag != "" {
+			if u.Tag == tag {
 				return Err("tag_conflict")
 			}
 		}
-		ids, err := existingInbounds(d, f.Inbounds)
-		if err != nil {
-			return err
-		}
+		ids := sortedUnique(f.Inbounds)
 		u := &store.User{ID: d.NewID(), Username: name, PasswordHash: hash, Role: "reseller", Tag: tag, MustChange: true,
 			Notes: limitText(f.Notes, 2000), Created: s.now(), Inbounds: ids,
 			Plan: &store.Plan{Size: size, Started: s.now(), Expires: f.Expires}}
 		d.Users = append(d.Users, u)
 		id = u.ID
-		s.logEvent(d, actor, "reseller_create", fmt.Sprintf("added reseller **%s** with %s GB until %s", name, GBText(size), dateText(f.Expires)), resellerLink(id), id, 0)
-		s.addMove(d, id, "plan", size, "", actor)
+		s.record(d, &who, logged{Kind: "reseller_create", OwnerID: id, Left: left(u),
+			Changes: [][3]string{{"Plan", "", GBText(size) + " GB until " + dateText(f.Expires)}, {"Inbounds", "", s.inboundNames(ids)}, {"Group tag", "", tag}},
+			Text:    fmt.Sprintf("added reseller **%s** with %s GB until %s", name, GBText(size), dateText(f.Expires))})
 		return nil
 	})
 	return id, err
 }
 
 // UpdateReseller saves the reseller form. Suspending turns the reseller's
-// customers off in 3X-UI on the next sync; lifting it turns them back on.
-func (s *Service) UpdateReseller(actorID, uid int64, f ResellerForm) error {
+// customers off in 3X-UI at the next refresh; lifting it turns them back on.
+func (s *Service) UpdateReseller(who Who, uid int64, f ResellerForm) error {
 	name, err := Identifier(f.Username)
 	if err != nil {
 		return err
@@ -191,8 +204,7 @@ func (s *Service) UpdateReseller(actorID, uid int64, f ResellerForm) error {
 		}
 	}
 	return s.Store.Update(func(d *store.Data) error {
-		actor, err := adminOK(d, actorID)
-		if err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		u := d.User(uid)
@@ -202,31 +214,53 @@ func (s *Service) UpdateReseller(actorID, uid int64, f ResellerForm) error {
 		if other := d.UserByName(name); other != nil && other.ID != uid {
 			return Err("identity_conflict")
 		}
-		ids, err := existingInbounds(d, f.Inbounds)
-		if err != nil {
-			return err
+		ids := sortedUnique(f.Inbounds)
+		var changes [][3]string
+		add := func(field, a, b string) {
+			if a != b {
+				changes = append(changes, [3]string{field, a, b})
+			}
+		}
+		add("Username", u.Username, name)
+		add("Inbounds", s.inboundNames(u.Inbounds), s.inboundNames(ids))
+		add("Suspended", yesNo(u.Suspended), yesNo(f.Suspended))
+		add("Notes", u.Notes, limitText(f.Notes, 2000))
+		if hash != "" {
+			changes = append(changes, [3]string{"Password", "", "reset (must be changed at next sign-in)"})
+		}
+		kind := "reseller_update"
+		switch {
+		case f.Suspended && !u.Suspended:
+			kind = "reseller_suspend"
+		case !f.Suspended && u.Suspended:
+			kind = "reseller_unsuspend"
 		}
 		u.Username, u.Notes, u.Suspended, u.Inbounds = name, limitText(f.Notes, 2000), f.Suspended, ids
 		if hash != "" {
 			u.PasswordHash, u.MustChange = hash, true
 		}
-		s.logEvent(d, actor, "reseller_update", fmt.Sprintf("updated reseller **%s**", name), resellerLink(uid), uid, 0)
+		text := fmt.Sprintf("updated reseller **%s**", name)
+		if kind == "reseller_suspend" {
+			text = fmt.Sprintf("suspended reseller **%s** (their customers are turned off)", name)
+		} else if kind == "reseller_unsuspend" {
+			text = fmt.Sprintf("lifted the suspension of reseller **%s**", name)
+		}
+		if len(changes) > 0 {
+			s.record(d, &who, logged{Kind: kind, OwnerID: uid, Changes: changes, Text: text})
+		}
 		return nil
 	})
 }
 
-func existingInbounds(d *store.Data, ids []int) ([]int, error) {
-	ids = sortedUnique(ids)
-	for _, id := range ids {
-		if d.Inbound(id) == nil {
-			return nil, Err("inbound_denied")
-		}
+func yesNo(b bool) string {
+	if b {
+		return "Yes"
 	}
-	return ids, nil
+	return "No"
 }
 
 // RenewPlan starts a new plan for a reseller: new size and end date, nothing sold yet.
-func (s *Service) RenewPlan(actorID, uid int64, volume string, expires int64) error {
+func (s *Service) RenewPlan(who Who, uid int64, volume string, expires int64) error {
 	size, err := Volume(volume)
 	if err != nil {
 		return err
@@ -235,27 +269,27 @@ func (s *Service) RenewPlan(actorID, uid int64, volume string, expires int64) er
 		return Err("invalid_expiry")
 	}
 	return s.Store.Update(func(d *store.Data) error {
-		actor, err := adminOK(d, actorID)
-		if err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		u := d.User(uid)
 		if u == nil || u.Role != "reseller" {
 			return ErrStatus("not_found", 404)
 		}
+		before := planText(u.Plan)
 		held := int64(0)
 		if u.Plan != nil {
-			held = u.Plan.Held // changes still waiting for 3X-UI keep their hold
+			held = u.Plan.Held // a change being sent right now keeps its hold
 		}
 		u.Plan = &store.Plan{Size: size, Held: held, Started: s.now(), Expires: expires}
-		s.logEvent(d, actor, "plan_new", fmt.Sprintf("started a new plan for **%s**: %s GB until %s", u.Username, GBText(size), dateText(expires)), resellerLink(uid), uid, 0)
-		s.addMove(d, uid, "plan", size, "", actor)
+		s.record(d, &who, logged{Kind: "plan_new", OwnerID: uid, Left: left(u), Changes: [][3]string{{"Plan", before, planText(u.Plan)}},
+			Text: fmt.Sprintf("started a new plan for **%s**: %s GB until %s", u.Username, GBText(size), dateText(expires))})
 		return nil
 	})
 }
 
 // AdjustPlan changes the size or end date of the current plan.
-func (s *Service) AdjustPlan(actorID, uid int64, volume string, expires int64) error {
+func (s *Service) AdjustPlan(who Who, uid int64, volume string, expires int64) error {
 	size, err := Volume(volume)
 	if err != nil {
 		return err
@@ -264,8 +298,7 @@ func (s *Service) AdjustPlan(actorID, uid int64, volume string, expires int64) e
 		return Err("invalid_expiry")
 	}
 	return s.Store.Update(func(d *store.Data) error {
-		actor, err := adminOK(d, actorID)
-		if err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		u := d.User(uid)
@@ -275,29 +308,34 @@ func (s *Service) AdjustPlan(actorID, uid int64, volume string, expires int64) e
 		if size < u.Plan.Sold+u.Plan.Held {
 			return Err("plan_below_sold")
 		}
-		before := u.Plan.Size
+		before := planText(u.Plan)
 		u.Plan.Size, u.Plan.Expires = size, expires
-		s.logEvent(d, actor, "plan_change", fmt.Sprintf("changed the plan of **%s**: %s GB until %s", u.Username, GBText(size), dateText(expires)), resellerLink(uid), uid, 0)
-		s.addMove(d, uid, "adjust", size-before, "", actor)
+		s.record(d, &who, logged{Kind: "plan_change", OwnerID: uid, Left: left(u), Changes: [][3]string{{"Plan", before, planText(u.Plan)}},
+			Text: fmt.Sprintf("changed the plan of **%s**: %s GB until %s", u.Username, GBText(size), dateText(expires))})
 		return nil
 	})
+}
+
+func planText(p *store.Plan) string {
+	if p == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s GB until %s (%s sold)", GBText(p.Size), dateText(p.Expires), GBText(p.Sold))
 }
 
 // DeleteReseller deletes a reseller and all of their customers (in 3X-UI too).
 // No data is returned anywhere: the plan goes away with the reseller.
 // It returns how many customers could not be deleted; then the reseller is kept.
-func (s *Service) DeleteReseller(actorID, uid int64) (int, error) {
+func (s *Service) DeleteReseller(who Who, uid int64) (int, error) {
 	var emails []string
-	var name string
 	err := s.Store.Update(func(d *store.Data) error {
-		if _, err := adminOK(d, actorID); err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		u := d.User(uid)
 		if u == nil || u.Role != "reseller" {
 			return ErrStatus("not_found", 404)
 		}
-		name = u.Username
 		for _, c := range d.Customers {
 			if c.OwnerID == uid {
 				emails = append(emails, c.Email)
@@ -309,25 +347,17 @@ func (s *Service) DeleteReseller(actorID, uid int64) (int, error) {
 		return 0, err
 	}
 	remote := s.Remote()
-	records, err := remote.Clients()
-	if err != nil {
-		return 0, err
-	}
 	failed := 0
 	for _, email := range emails {
-		if find(records, email) == nil {
+		rec, err := remote.Client(email)
+		if err != nil {
+			return len(emails), err
+		}
+		if rec == nil {
 			continue
 		}
 		if err := remote.Delete(email); err != nil {
-			failed++
-		}
-	}
-	if failed == 0 {
-		if records, err = remote.Clients(); err != nil {
-			return len(emails), err
-		}
-		for _, email := range emails {
-			if find(records, email) != nil {
+			if after, rerr := remote.Client(email); rerr != nil || after != nil {
 				failed++
 			}
 		}
@@ -336,16 +366,21 @@ func (s *Service) DeleteReseller(actorID, uid int64) (int, error) {
 		return failed, nil
 	}
 	return 0, s.Store.Update(func(d *store.Data) error {
-		actor := d.User(actorID)
+		u := d.User(uid)
+		if u == nil {
+			return nil
+		}
 		for _, c := range append([]*store.Customer(nil), d.Customers...) {
 			if c.OwnerID == uid {
 				d.RemoveCustomer(c.ID)
+				s.Live.put(c.Email, nil)
+				s.noteSeen(c.Email, nil)
 			}
 		}
 		users := d.Users[:0]
-		for _, u := range d.Users {
-			if u.ID != uid {
-				users = append(users, u)
+		for _, x := range d.Users {
+			if x.ID != uid {
+				users = append(users, x)
 			}
 		}
 		d.Users = users
@@ -354,27 +389,18 @@ func (s *Service) DeleteReseller(actorID, uid int64) (int, error) {
 				r.Status = "declined"
 			}
 		}
-		s.logEvent(d, actor, "reseller_delete", fmt.Sprintf("deleted reseller **%s** and their %d customers", name, len(emails)), "", 0, 0)
+		s.record(d, &who, logged{Kind: "reseller_delete", Owner: u.Username,
+			Text: fmt.Sprintf("deleted reseller **%s** and their %d customers (no data went anywhere)", u.Username, len(emails))})
 		return nil
 	})
 }
 
 func resellerLink(id int64) string { return "/resellers/" + strconv.FormatInt(id, 10) }
 
-func limitText(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
-}
-
-func dateText(unix int64) string { return ExpiryText(unix * 1000) }
-
 // ----- Requests for more data -------------------------------------------------------------
 
 // CreateRequest is a reseller asking for more data (and maybe more days).
-func (s *Service) CreateRequest(actorID int64, volume string, days int, note string) error {
+func (s *Service) CreateRequest(who Who, volume string, days int, note string) error {
 	amount, err := Volume(volume)
 	if err != nil {
 		return err
@@ -383,7 +409,7 @@ func (s *Service) CreateRequest(actorID int64, volume string, days int, note str
 		return Err("invalid_days")
 	}
 	return s.Store.Update(func(d *store.Data) error {
-		actor, err := actorOK(d, actorID)
+		actor, err := actorOK(d, who.ID)
 		if err != nil {
 			return err
 		}
@@ -401,17 +427,19 @@ func (s *Service) CreateRequest(actorID int64, volume string, days int, note str
 		if days > 0 {
 			text += fmt.Sprintf(" and %d more days", days)
 		}
-		s.logEvent(d, actor, "request_new", text, "/attention", actor.ID, 0)
+		if r.Note != "" {
+			text += ": “" + r.Note + "”"
+		}
+		s.record(d, &who, logged{Kind: "request_new", OwnerID: actor.ID, Left: left(actor), Text: text})
 		return nil
 	})
 }
 
 // DecideRequest approves (tops up the plan, or starts one) or declines a request.
 // volume and days, when not empty, replace what the reseller asked for.
-func (s *Service) DecideRequest(actorID, rid int64, approve bool, volume, days, answer string) error {
+func (s *Service) DecideRequest(who Who, rid int64, approve bool, volume, days, answer string) error {
 	return s.Store.Update(func(d *store.Data) error {
-		actor, err := adminOK(d, actorID)
-		if err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		r := d.Request(rid)
@@ -425,7 +453,9 @@ func (s *Service) DecideRequest(actorID, rid int64, approve bool, volume, days, 
 		if u == nil {
 			return ErrStatus("not_found", 404)
 		}
+		before := planText(u.Plan)
 		if approve {
+			var err error
 			if strings.TrimSpace(volume) != "" {
 				if r.Volume, err = Volume(volume); err != nil {
 					return err
@@ -441,7 +471,6 @@ func (s *Service) DecideRequest(actorID, rid int64, approve bool, volume, days, 
 			if u.Plan.Active(s.now()) {
 				u.Plan.Size += r.Volume
 				u.Plan.Expires += int64(r.Days) * 86400
-				s.addMove(d, u.ID, "adjust", r.Volume, "", actor)
 			} else {
 				n := r.Days
 				if n == 0 {
@@ -452,15 +481,21 @@ func (s *Service) DecideRequest(actorID, rid int64, approve bool, volume, days, 
 					held = u.Plan.Held
 				}
 				u.Plan = &store.Plan{Size: r.Volume, Held: held, Started: s.now(), Expires: s.now() + int64(n)*86400}
-				s.addMove(d, u.ID, "plan", r.Volume, "", actor)
 			}
 		}
-		r.Status, r.DecidedBy, r.Decided, r.Answer = "declined", actor.ID, s.now(), limitText(answer, 500)
+		r.Status, r.DecidedBy, r.Decided, r.Answer = "declined", who.ID, s.now(), limitText(answer, 500)
 		kind, verb := "request_declined", "declined"
+		e := logged{OwnerID: u.ID}
 		if approve {
 			r.Status, kind, verb = "approved", "request_approved", "approved"
+			e.Changes, e.Left = [][3]string{{"Plan", before, planText(u.Plan)}}, left(u)
 		}
-		s.logEvent(d, actor, kind, fmt.Sprintf("%s the request of **%s** for %s GB", verb, u.Username, GBText(r.Volume)), resellerLink(u.ID), u.ID, 0)
+		e.Kind = kind
+		e.Text = fmt.Sprintf("%s the request of **%s** for %s GB", verb, u.Username, GBText(r.Volume))
+		if r.Answer != "" {
+			e.Text += ": “" + r.Answer + "”"
+		}
+		s.record(d, &who, e)
 		return nil
 	})
 }
@@ -473,7 +508,7 @@ type ConnectionForm struct {
 }
 
 // SaveConnection tests a new 3X-UI connection and saves it when it works.
-func (s *Service) SaveConnection(actorID int64, f ConnectionForm) error {
+func (s *Service) SaveConnection(who Who, f ConnectionForm) error {
 	var cur store.Settings
 	s.Store.Read(func(d *store.Data) { cur = d.Settings })
 	url, linkHost, err := NormalizeXUIURL(f.URL)
@@ -493,13 +528,12 @@ func (s *Service) SaveConnection(actorID int64, f ConnectionForm) error {
 		return err
 	}
 	err = s.Store.Update(func(d *store.Data) error {
-		actor, err := adminOK(d, actorID)
-		if err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		st := &d.Settings
 		st.XUIURL, st.XUIToken, st.XUIUser, st.XUIPassword, st.LinkHost = cfg.URL, cfg.Token, cfg.Username, cfg.Password, cfg.LinkHost
-		s.logEvent(d, actor, "settings", "changed the 3X-UI connection", "/settings", 0, 0)
+		s.record(d, &who, logged{Kind: "settings", Changes: [][3]string{{"3X-UI address", cur.XUIURL, cfg.URL}}, Text: "changed the 3X-UI connection"})
 		return nil
 	})
 	if err == nil {
@@ -509,16 +543,15 @@ func (s *Service) SaveConnection(actorID int64, f ConnectionForm) error {
 }
 
 // SaveSettings stores simple settings changed on the Settings page.
-func (s *Service) SaveSettings(actorID int64, what string, fn func(st *store.Settings) error) error {
+func (s *Service) SaveSettings(who Who, what string, fn func(st *store.Settings) error) error {
 	return s.Store.Update(func(d *store.Data) error {
-		actor, err := adminOK(d, actorID)
-		if err != nil {
+		if _, err := adminOK(d, who.ID); err != nil {
 			return err
 		}
 		if err := fn(&d.Settings); err != nil {
 			return err
 		}
-		s.logEvent(d, actor, "settings", "changed the **"+what+"** setting", "/settings", 0, 0)
+		s.record(d, &who, logged{Kind: "settings", Text: "changed the **" + what + "** setting"})
 		return nil
 	})
 }

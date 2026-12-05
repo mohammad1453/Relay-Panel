@@ -1,0 +1,21 @@
+{{define "content"}}
+{{$p := .}}
+<div class="head"><div><h1>Requests</h1><p class="muted">Resellers asking for more data. Change the amount if you like, then approve or decline; the reseller is told at once.</p></div></div>
+{{range .D.Items}}
+<section class="card item">
+  <div class="item-head"><span class="item-icon tone-info">{{template "icon" "send"}}</span>
+    <div><a class="strong" href="{{u "/resellers/"}}{{.UserID}}">{{.Reseller}}</a> asks for <b>{{gb .Volume}} GB</b>{{if .Days}} and <b>{{.Days}} more days</b>{{end}}
+    <small class="sub">{{rel .Created}}{{with .Plan}} · plan now {{gb .Sold}} of {{gb .Size}} GB sold, ends {{date .Expires}}{{else}} · no plan; approving starts one{{end}}</small>
+    {{if .Note}}<p class="quote">“{{.Note}}”</p>{{end}}</div></div>
+  <form method="post" action="{{u "/requests/"}}{{.ID}}/approve" class="inline-form">{{template "csrf" $p}}
+    <label class="field sm"><span>GB</span><input name="volume" type="number" step="any" min="0.01" value="{{gb .Volume}}"></label>
+    <label class="field sm"><span>Extra days</span><input name="days" type="number" min="0" max="3650" value="{{.Days}}"></label>
+    <label class="field grow"><span>Message to the reseller <i>optional</i></span><input name="answer" maxlength="500"></label>
+    <button class="btn btn-primary" data-busy>{{template "icon" "check"}}<span>Approve</span></button>
+    <button class="btn btn-ghost" formaction="{{u "/requests/"}}{{.ID}}/decline" data-busy>Decline</button>
+  </form>
+</section>
+{{else}}
+<div class="card">{{template "empty" dict "Icon" "check" "Text" "No requests are waiting."}}</div>
+{{end}}
+{{end}}

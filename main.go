@@ -12,6 +12,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"relay/activity"
 	"relay/bot"
 	"relay/core"
 	"relay/internal/fakexui"
@@ -125,7 +127,13 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	if settings.Port == 0 {
 		return errors.New("no port in the data file; install Relay with: relay install")
 	}
-	svc := core.New(st)
+	actLog, err := activity.Open(filepath.Join(filepath.Dir(dataPath), "activity.log"), settings.LogDays)
+	if err != nil {
+		return err
+	}
+	defer actLog.Close()
+	moveOldEvents(st, actLog)
+	svc := core.New(st, actLog)
 	if transport != nil {
 		svc.Transport = transport
 		svc.Connect()
@@ -162,7 +170,7 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	}
 
 	stop := make(chan struct{})
-	go syncLoop(svc, stop)
+	go refreshLoop(svc, stop)
 	go chores(svc, tg, dataPath, stop)
 	go tg.Run(stop)
 	defer st.Flush() // usage and online status not written yet
@@ -190,17 +198,27 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	return srv.Shutdown(shutdown)
 }
 
-// syncLoop syncs with 3X-UI every 30 seconds, slower while 3X-UI is down.
-func syncLoop(svc *core.Service, stop <-chan struct{}) {
+// refreshLoop reads 3X-UI: usage and online status every 10 seconds (one
+// small request), everything else every minute or as soon as 3X-UI says
+// something changed. It slows down while 3X-UI is down. What it reads is
+// kept in memory only; nothing is written to disk unless a customer or an
+// inbound went away.
+func refreshLoop(svc *core.Service, stop <-chan struct{}) {
 	failures := 0
 	for {
-		delay := 30 * time.Second
-		if err := svc.Sync(); err != nil {
+		delay := 10 * time.Second
+		var err error
+		if svc.SinceFull() >= time.Minute {
+			err = svc.Refresh()
+		} else {
+			err = svc.Pulse()
+		}
+		if err != nil {
 			failures++
 			if failures == 1 || failures%20 == 0 {
-				log.Printf("sync with 3X-UI failed: %s", core.Code(err))
+				log.Printf("reading 3X-UI failed: %s", core.Code(err))
 			}
-			delay = min(30*time.Second<<min(failures, 4), 5*time.Minute) // up to 5 minutes while 3X-UI is down
+			delay = min(15*time.Second<<min(failures, 4), 5*time.Minute) // try soon, then up to 5 minutes apart
 		} else {
 			failures = 0
 		}
@@ -212,14 +230,22 @@ func syncLoop(svc *core.Service, stop <-chan struct{}) {
 	}
 }
 
-// chores writes waiting changes to disk and makes the daily backups. It runs
-// apart from the sync, so a slow Telegram upload never delays a sync.
+// chores writes waiting changes to disk, trims the activity log once a day
+// and makes the daily backups. It runs apart from the refresh, so a slow
+// Telegram upload never delays reading 3X-UI.
 func chores(svc *core.Service, tg *bot.Bot, dataPath string, stop <-chan struct{}) {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
+	pruned := ""
 	for {
 		if err := svc.Store.Flush(); err != nil {
 			log.Printf("saving data failed: %v", err)
+		}
+		if day := time.Now().Format("2006-01-02"); day != pruned {
+			pruned = day
+			if err := svc.Log.Prune(); err != nil {
+				log.Printf("trimming the activity log failed: %v", err)
+			}
 		}
 		localBackup(svc.Store, filepath.Join(filepath.Dir(dataPath), "backups"))
 		tg.DailyBackup(time.Now())
@@ -229,6 +255,35 @@ func chores(svc *core.Service, tg *bot.Bot, dataPath string, stop <-chan struct{
 		case <-tick.C:
 		}
 	}
+}
+
+// moveOldEvents moves the activity lines of Relay 2.0/2.1 into the activity log, once.
+func moveOldEvents(st *store.Store, l *activity.Log) {
+	var old []json.RawMessage
+	st.Read(func(d *store.Data) { old = d.OldEvents })
+	if len(old) == 0 {
+		return
+	}
+	for _, raw := range old {
+		var e struct {
+			At        int64  `json:"at"`
+			ActorID   int64  `json:"actor"`
+			ActorName string `json:"actor_name"`
+			OwnerID   int64  `json:"owner"`
+			Text      string `json:"text"`
+			Kind      string `json:"kind"`
+		}
+		if json.Unmarshal(raw, &e) != nil || e.Text == "" {
+			continue
+		}
+		kind := map[string]string{"customer_update": "customer_edit", "customer_missing": "xui_delete", "customer_changed": "xui_change",
+			"customer_lost": "customer_edit", "plan_change": "plan_change", "bulk": "bulk_done"}[e.Kind]
+		if kind == "" {
+			kind = e.Kind
+		}
+		l.Add(activity.Entry{At: e.At, ActorID: e.ActorID, Actor: e.ActorName, OwnerID: e.OwnerID, Kind: kind, Text: e.Text})
+	}
+	st.Update(func(d *store.Data) error { d.OldEvents = nil; return nil })
 }
 
 // localBackup keeps one compressed copy of the data per day on the server, for 7 days.
@@ -280,16 +335,20 @@ func demo(port int) error {
 		d.Settings.SubURL = "https://sub.example.com/sub/"
 		return nil
 	})
-	svc := core.New(st)
+	l, err := activity.Open(filepath.Join(dir, "activity.log"), 365)
+	if err != nil {
+		return err
+	}
+	svc := core.New(st, l)
 	svc.Transport = panel
 	svc.Connect()
 	const pass = "A-long-test-password!"
 	svc.Bootstrap("admin", pass)
-	if err := svc.Sync(); err != nil {
+	if err := svc.Refresh(); err != nil {
 		return err
 	}
-	var admin int64
-	st.Read(func(d *store.Data) { admin = d.Admin().ID })
+	var admin core.Who
+	st.Read(func(d *store.Data) { admin = core.Who{ID: d.Admin().ID, IP: "127.0.0.1"} })
 	now := time.Now()
 	seller, _ := svc.CreateReseller(admin, core.ResellerForm{Username: "ali-shop", Password: pass, Tag: "ali-shop", Volume: "500", Expires: now.Add(23 * 24 * time.Hour).Unix(), Inbounds: []int{1, 2, 3, 4}})
 	small, _ := svc.CreateReseller(admin, core.ResellerForm{Username: "sara-net", Password: pass, Tag: "sara-net", Volume: "100", Expires: now.Add(2 * 24 * time.Hour).Unix(), Inbounds: []int{1, 3}})
@@ -311,21 +370,41 @@ func demo(port int) error {
 		{seller, "office-router", "200", 12, 0, 1}, {seller, "sara-tablet", "20", 18, 20, 3}, {small, "home-pc", "40", 9, 7.7, 1},
 	}
 	for _, c := range samples {
-		id, _, err := svc.CreateCustomer(c.owner, core.CustomerForm{Email: c.name, Volume: c.gb, Enable: true, Expiry: now.Add(time.Duration(c.days) * 24 * time.Hour).UnixMilli(), Inbounds: []int{c.ib}, Comment: ""})
-		if err == nil {
+		who := core.Who{ID: c.owner, IP: "198.51.100.23"}
+		if _, err := svc.CreateCustomer(who, core.CustomerForm{Email: c.name, Volume: c.gb, Enable: true, Expiry: now.Add(time.Duration(c.days) * 24 * time.Hour).UnixMilli(), Inbounds: []int{c.ib}}); err == nil {
 			panel.SetUsage(c.name, int64(c.used*float64(store.GB)))
-			_ = id
 		}
 	}
+	svc.Refresh()
+	sellerWho := core.Who{ID: seller, IP: "198.51.100.23"}
+	var ali int64
+	st.Read(func(d *store.Data) { ali = d.CustomerByEmail("ali-phone").ID })
+	f := core.CustomerForm{Volume: "60", Enable: true, Comment: "paid for June", Expiry: now.Add(55 * 24 * time.Hour).UnixMilli(), Inbounds: []int{1, 2}}
+	svc.UpdateCustomer(sellerWho, ali, f)
 	panel.Online = []string{"ali-phone", "reza-tv"}
 	panel.Edit("reza-tv", map[string]any{"totalGB": float64(150 * store.GB), "comment": "VIP"})
-	svc.CreateRequest(small, "100", 30, "Many new customers this month")
-	svc.Sync()
+	svc.CreateRequest(core.Who{ID: small, IP: "203.0.113.40"}, "100", 30, "Many new customers this month")
+	svc.Login("ali-shop", "wrong-password-1", "203.0.113.99")
+	svc.Refresh()
+	l.Close()
 	fmt.Printf("Demo panel: http://127.0.0.1:%d/  (admin / ali-shop, password %s)\n", port, pass)
 	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(port))
 	if err != nil {
 		return err
 	}
 	ln.Close()
+	go func() { // keep the demo moving: usage grows and people come and go, as on a real server
+		used := 12.0
+		for i := 0; ; i++ {
+			time.Sleep(5 * time.Second)
+			used += 0.25
+			panel.SetUsage("ali-phone", int64(used*float64(store.GB)))
+			if i%2 == 0 {
+				panel.SetOnline("ali-phone", "reza-tv")
+			} else {
+				panel.SetOnline("reza-tv")
+			}
+		}
+	}()
 	return serve(path, panel)
 }

@@ -3,78 +3,47 @@
 <a class="crumb" href="{{u "/customers"}}">← Customers</a>
 <div class="head">
   <div>
-    <h1 class="title-tag">{{$c.Email}} {{template "tag" $c}}</h1>
+    <h1 class="title-tag" data-live="title">{{$c.Email}} {{template "tag" $c}}</h1>
     <p class="muted">{{if $c.Comment}}{{$c.Comment}} · {{end}}{{if .User.IsAdmin}}{{if $c.AdminOwned}}Admin customer{{else}}Reseller <a href="{{u "/resellers/"}}{{$c.OwnerID}}">{{$c.Owner}}</a>{{end}} · {{end}}Created {{date $c.Created}}</p>
   </div>
-  <div class="head-actions">
-    {{if not .D.Pending}}
+  {{if $c.Known}}<div class="head-actions">
     <a class="btn" href="{{u "/customers/"}}{{$c.ID}}/links">{{template "icon" "link"}}<span>Links</span></a>
-    {{if and .D.Writable (not $c.Issue)}}<a class="btn btn-primary" href="{{u "/customers/"}}{{$c.ID}}/edit">{{template "icon" "edit"}}<span>Edit</span></a>{{end}}
+    {{if .D.Writable}}
+    <form method="post" action="{{u "/customers/"}}{{$c.ID}}/toggle">{{template "csrf" .}}<input type="hidden" name="on" value="{{if $c.Enabled}}0{{else}}1{{end}}"><button class="btn" data-busy>{{if $c.Enabled}}Turn off{{else}}Turn on{{end}}</button></form>
+    <a class="btn btn-primary" href="{{u "/customers/"}}{{$c.ID}}/edit">{{template "icon" "edit"}}<span>Edit</span></a>
     {{end}}
-  </div>
+  </div>{{end}}
 </div>
 
-{{with .D.Pending}}
-<div class="callout callout-warn">{{template "icon" "clock"}}
-  <div><b>{{if eq .Kind "create"}}Being set up in 3X-UI{{else if eq .Kind "delete"}}Being deleted in 3X-UI{{else}}A change is being applied in 3X-UI{{end}}</b>
-  <p>Relay sent this to 3X-UI and is waiting to see it there. This usually takes under a minute. If 3X-UI never shows it, Relay cancels it by itself after about two minutes and nothing is charged.</p>
-  {{if $p.User.IsAdmin}}<div class="row">
-    <form method="post" action="{{u "/customers/"}}{{$c.ID}}/check">{{template "csrf" $p}}<button class="btn btn-sm" data-busy>{{template "icon" "refresh"}}<span>Check again</span></button></form>
-    <form method="post" action="{{u "/customers/"}}{{$c.ID}}/done">{{template "csrf" $p}}{{template "confirm" dict "Class" "btn-sm" "Label" "Mark as done" "Ask" "Click again to confirm" "Icon" "check"}}</form>
-    <form method="post" action="{{u "/customers/"}}{{$c.ID}}/cancel">{{template "csrf" $p}}{{template "confirm" dict "Class" "btn-sm btn-ghost" "Label" "Cancel the change" "Ask" "Click again to cancel it"}}</form>
-  </div>{{end}}</div>
-</div>
+{{if not $c.Known}}
+<div class="callout callout-warn">{{template "icon" "alert"}}<div><b>3X-UI did not report this customer at the last read.</b><p>If it was deleted in 3X-UI, Relay forgets it at the next read. If 3X-UI is unreachable, its values come back when it answers again.</p></div></div>
 {{end}}
 
-{{if $c.Issue}}
-<div class="callout callout-danger">{{template "icon" "alert"}}
-  <div><b>Changed directly in 3X-UI</b>
-  {{if .User.IsAdmin}}<p>Relay paused this customer so it doesn't overwrite that change. Check the differences, then take the 3X-UI values (free for the reseller) or delete the customer.</p>
-  {{if .D.Diff}}<table class="table diff"><thead><tr><th>Field</th><th>In Relay</th><th>In 3X-UI</th></tr></thead>
-    <tbody>{{range .D.Diff}}<tr><td>{{index . 0}}</td><td><s class="muted">{{index . 1}}</s></td><td><b>{{index . 2}}</b></td></tr>{{end}}</tbody></table>{{end}}
-  <form method="post" action="{{u "/customers/"}}{{$c.ID}}/accept">{{template "csrf" .}}<button class="btn btn-primary btn-sm" data-busy>{{template "icon" "check"}}<span>Accept 3X-UI values</span></button></form>
-  {{else}}<p>The admin needs to review this customer before it can be edited. You can still delete it.</p>{{end}}</div>
-</div>
-{{end}}
-
-{{with .D.Undo}}
-<div class="callout callout-info">{{template "icon" "sync"}}
-  <div><b>Changed in 3X-UI {{rel .At}}</b>
-  <p>Relay copied the new values from 3X-UI. This was free for the reseller.</p>
-  {{if .Changes}}<table class="table diff"><thead><tr><th>Field</th><th>Before</th><th>Now</th></tr></thead>
-    <tbody>{{range .Changes}}<tr><td>{{index . 0}}</td><td><s class="muted">{{index . 1}}</s></td><td><b>{{index . 2}}</b></td></tr>{{end}}</tbody></table>{{end}}
-  <form method="post" action="{{u "/customers/"}}{{$c.ID}}/undo">{{template "csrf" $p}}{{template "confirm" dict "Class" "btn-sm" "Label" "Undo: put the old values back" "Ask" "Click again to undo" "Icon" "undo"}}</form>
-  </div>
-</div>
-{{end}}
-
-<div class="stats">
-  <div class="stat"><small>Used</small><b>{{gb $c.Used}} <span class="unit">/ {{gb $c.Limit}} GB</span></b>{{template "bar" $c.Percent}}</div>
+<div class="stats" data-live="stats">
+  <div class="stat"><small>Used</small><b>{{gb $c.Used}} <span class="unit">/ {{if $c.Limit}}{{gb $c.Limit}} GB{{else}}unlimited{{end}}</span></b>{{template "bar" $c.Percent}}</div>
   <div class="stat"><small>Left</small><b>{{gb $c.Left}} <span class="unit">GB</span></b></div>
   <div class="stat"><small>Ends</small><b class="b-sm">{{expiry $c.Expiry}}</b>{{if gt $c.Expiry 0}}<span class="stat-sub">{{date (ms $c.Expiry)}}</span>{{end}}</div>
-  <div class="stat"><small>Connection</small><b class="b-sm">{{if not $c.Fresh}}Unknown{{else if $c.Online}}<span class="dot-online"></span> Online{{else}}Offline{{end}}</b><span class="stat-sub">Updated {{rel $c.Seen}}</span></div>
+  <div class="stat"><small>Connection</small><b class="b-sm">{{if $c.Online}}<span class="dot-online"></span> Online{{else if $c.Known}}Offline{{else}}Unknown{{end}}</b><span class="stat-sub">3X-UI read {{rel .Sync.OK}}</span></div>
 </div>
 
 <div class="grid-2">
   <section class="card">
     <header class="card-head"><h2>Details</h2></header>
     <dl class="kv">
-      <div><dt>Can connect</dt><dd>{{if $c.Enabled}}<span class="tag tag-success">On</span>{{else}}<span class="tag tag-muted">Off</span>{{end}}</dd></div>
-      <div><dt>Inbounds</dt><dd><span class="chips">{{range .D.Places}}<span class="chip" title="{{.Protocol}} · port {{.Port}}">{{.Name}} · {{.Protocol}}</span>{{else}}<span class="muted">None. Edit the customer to add one.</span>{{end}}</span></dd></div>
+      <div><dt>Can connect</dt><dd>{{if $c.Enabled}}<span class="tag tag-success">On</span>{{else}}<span class="tag tag-muted">Off</span>{{end}}{{if $c.ForcedOff}} <small class="muted">(reseller suspended)</small>{{end}}</dd></div>
+      <div><dt>Inbounds</dt><dd><span class="chips">{{range .D.Places}}<span class="chip" title="{{.Protocol}} · port {{.Port}}">{{.Name}} · {{.Protocol}}</span>{{else}}<span class="muted">None</span>{{end}}</span></dd></div>
       <div><dt>Subscription ID</dt><dd><code>{{$c.SubID}}</code></dd></div>
-      {{if .User.IsAdmin}}<div><dt>3X-UI group</dt><dd><code>{{$c.Group}}</code></dd></div>{{end}}
+      {{if .User.IsAdmin}}<div><dt>3X-UI group</dt><dd><code>{{$c.Group}}</code></dd></div>{{if not $c.AdminOwned}}<div><dt>Paid from plan</dt><dd>{{gb $c.Paid}} GB</dd></div>{{end}}{{end}}
       {{if $c.SubLink}}<div><dt>Subscription link</dt><dd class="copy-row"><input readonly id="sub-link" value="{{$c.SubLink}}" dir="ltr" aria-label="Subscription link"><button type="button" class="btn btn-sm" data-copy="sub-link">{{template "icon" "copy"}}<span>Copy</span></button></dd></div>{{end}}
     </dl>
-    {{if or .User.IsAdmin .D.Writable}}
     <div class="danger-row">
       <div><b>Delete customer</b>
-        <p class="muted">Removes the customer from 3X-UI.{{if not $c.AdminOwned}} {{if .D.Expired}}This customer's time has ended, so no data goes back to the plan.{{else if .D.Refund}}About <b>{{gb .D.Refund}} GB</b> of unused data goes back to the plan.{{else}}No unused data is left to give back.{{end}}{{end}}</p></div>
+        <p class="muted">Removes the customer from 3X-UI.{{if not $c.AdminOwned}} {{if .D.Expired}}Its time has ended, so no data goes back to the plan.{{else if .D.Refund}}About <b>{{gb .D.Refund}} GB</b> of unused data goes back to the plan.{{else}}No unused data is left to give back.{{end}}{{end}}</p></div>
       <form method="post" action="{{u "/customers/"}}{{$c.ID}}/delete">{{template "csrf" .}}{{template "confirm" dict "Class" "btn-danger" "Label" "Delete" "Ask" "Click again to delete" "Icon" "trash"}}</form>
     </div>
-    {{end}}
   </section>
   <section class="card">
-    <header class="card-head"><h2>History</h2></header>
+    <header class="card-head"><h2>History</h2>{{if .D.MoreHistory}}<a class="link" href="{{u "/activity"}}?customer={{$c.Email}}">See all</a>{{end}}</header>
     {{template "events" .D.Feed}}
   </section>
 </div>

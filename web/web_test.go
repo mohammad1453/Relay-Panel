@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"relay/activity"
 	"relay/core"
 	"relay/internal/fakexui"
 	"relay/store"
@@ -33,24 +34,27 @@ type site struct {
 	srv      *httptest.Server
 	svc      *core.Service
 	panel    *fakexui.Panel
-	reseller int64
-	other    int64
+	reseller core.Who
+	other    core.Who
 }
 
 func newSite(t *testing.T) *site {
-	st, _ := store.Open(filepath.Join(t.TempDir(), "data.json"))
+	dir := t.TempDir()
+	st, _ := store.Open(filepath.Join(dir, "data.json"))
+	log, _ := activity.Open(filepath.Join(dir, "activity.log"), 365)
+	t.Cleanup(func() { log.Close() })
 	st.Update(func(d *store.Data) error {
 		d.Settings.XUIURL, d.Settings.XUIToken = "http://127.0.0.1:1/x/", "t"
 		return nil
 	})
 	panel := fakexui.New()
-	svc := core.New(st)
+	svc := core.New(st, log)
 	svc.Transport = panel
 	svc.Connect()
 	svc.Bootstrap("admin", pass)
-	svc.Sync()
-	var admin int64
-	st.Read(func(d *store.Data) { admin = d.Admin().ID })
+	svc.Refresh()
+	var admin core.Who
+	st.Read(func(d *store.Data) { admin = core.Who{ID: d.Admin().ID} })
 	exp := time.Now().Add(30 * 24 * time.Hour).Unix()
 	r1, _ := svc.CreateReseller(admin, core.ResellerForm{Username: "seller", Password: pass, Tag: "seller", Volume: "100", Expires: exp, Inbounds: []int{1, 2}})
 	r2, _ := svc.CreateReseller(admin, core.ResellerForm{Username: "other", Password: pass, Tag: "other", Volume: "100", Expires: exp, Inbounds: []int{1}})
@@ -66,7 +70,7 @@ func newSite(t *testing.T) *site {
 	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
-	return &site{t: t, srv: ts, svc: svc, panel: panel, reseller: r1, other: r2}
+	return &site{t: t, srv: ts, svc: svc, panel: panel, reseller: core.Who{ID: r1}, other: core.Who{ID: r2}}
 }
 
 type browser struct {
@@ -176,7 +180,7 @@ func TestCSRFIsChecked(t *testing.T) {
 
 func TestResellerSeesOnlyOwnCustomersAndNoAdminPages(t *testing.T) {
 	s := newSite(t)
-	cid, _, err := s.svc.CreateCustomer(s.other, core.CustomerForm{Email: "not-yours", Volume: "1", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	cid, err := s.svc.CreateCustomer(s.other, core.CustomerForm{Email: "not-yours", Volume: "1", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +192,7 @@ func TestResellerSeesOnlyOwnCustomersAndNoAdminPages(t *testing.T) {
 	if _, body := b.get("/customers"); strings.Contains(body, "not-yours") {
 		t.Fatal("list shows another reseller's customer")
 	}
-	for _, p := range []string{"/resellers", "/settings", "/attention", "/inbounds", "/settings/backup/download"} {
+	for _, p := range []string{"/resellers", "/settings", "/requests", "/inbounds", "/settings/backup/download"} {
 		if code, _ := b.get(p); code != 403 {
 			t.Fatalf("%s: %d", p, code)
 		}
@@ -226,20 +230,21 @@ func TestCreateCustomerThroughForm(t *testing.T) {
 
 func TestEveryPageRenders(t *testing.T) {
 	s := newSite(t)
-	cid, _, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
 	s.svc.CreateRequest(s.other, "10", 5, "please")
 	admin := s.browser()
 	admin.login("admin")
 	for _, p := range []string{"/", "/customers", "/customers?view=expiring&sort=name", "/customers/new", "/customers/" + itoa(cid), "/customers/" + itoa(cid) + "/edit",
-		"/customers/" + itoa(cid) + "/links", "/resellers", "/resellers/new", "/resellers/" + itoa(s.reseller), "/resellers/" + itoa(s.reseller) + "?tab=plan",
-		"/resellers/" + itoa(s.reseller) + "?tab=activity", "/resellers/" + itoa(s.reseller) + "?tab=danger", "/inbounds", "/attention", "/activity", "/settings", "/account", "/bulk"} {
+		"/customers/" + itoa(cid) + "/links", "/resellers", "/resellers/new", "/resellers/" + itoa(s.reseller.ID), "/resellers/" + itoa(s.reseller.ID) + "?tab=plan",
+		"/resellers/" + itoa(s.reseller.ID) + "?tab=activity", "/resellers/" + itoa(s.reseller.ID) + "?tab=danger", "/inbounds", "/requests",
+		"/activity", "/activity?problems=1&type=customers&from=2020-01-01", "/activity.csv", "/settings", "/account", "/bulk"} {
 		if code, body := admin.get(p); code != 200 || strings.Contains(body, "page error") {
 			t.Fatalf("admin %s: %d", p, code)
 		}
 	}
 	seller := s.browser()
 	seller.login("seller")
-	for _, p := range []string{"/", "/customers", "/customers/" + itoa(cid), "/customers/" + itoa(cid) + "/edit", "/activity", "/account", "/requests/new"} {
+	for _, p := range []string{"/", "/customers", "/customers/" + itoa(cid), "/customers/" + itoa(cid) + "/edit", "/activity", "/activity.csv", "/account", "/requests/new"} {
 		if code, _ := seller.get(p); code != 200 {
 			t.Fatalf("reseller %s: %d", p, code)
 		}
@@ -259,7 +264,7 @@ func TestPagesStayFastWhileXUIIsSlow(t *testing.T) {
 	b := s.browser()
 	b.login("seller")
 	s.panel.SetDelay(3 * time.Second)
-	go s.svc.Sync() // a background sync now waits 3 s for each 3X-UI answer
+	go s.svc.Refresh() // a background refresh now waits 3 s for each 3X-UI answer
 	time.Sleep(100 * time.Millisecond)
 	for _, p := range []string{"/", "/customers", "/customers/new", "/activity"} {
 		start := time.Now()
@@ -294,5 +299,52 @@ func TestCompressedPagesAndCachedFiles(t *testing.T) {
 	resp.Body.Close()
 	if resp.Header.Get("Content-Encoding") != "gzip" || !strings.Contains(resp.Header.Get("Cache-Control"), "immutable") {
 		t.Fatalf("css headers: %v", resp.Header)
+	}
+}
+
+func TestLivePagesAreMarkedAndUpdatesDontKeepSessionsAlive(t *testing.T) {
+	s := newSite(t)
+	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	b := s.browser()
+	b.login("seller")
+	for _, p := range []string{"/", "/customers", "/customers/" + itoa(cid)} {
+		if _, body := b.get(p); !strings.Contains(body, "data-live-page") || !strings.Contains(body, `data-live="sync"`) {
+			t.Fatalf("%s is not a live page", p)
+		}
+	}
+	for _, p := range []string{"/customers/" + itoa(cid) + "/links", "/customers/" + itoa(cid) + "/edit", "/activity"} {
+		if _, body := b.get(p); strings.Contains(body, "data-live-page") {
+			t.Fatalf("%s must not update by itself", p)
+		}
+	}
+	// Usage read by the quick refresh shows up in the next live update.
+	s.svc.Pulse()
+	s.panel.SetUsage("ali-phone", 3*store.GB)
+	s.panel.SetOnline("ali-phone")
+	if err := s.svc.Pulse(); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest("GET", b.base+"/customers", nil)
+	req.Header.Set("X-Relay-Live", "1")
+	resp, err := b.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(raw), `data-live="u`+itoa(cid)+`"`) || !strings.Contains(string(raw), "3 <span") || !strings.Contains(string(raw), "dot-online") {
+		t.Fatalf("live answer lacks the new usage:\n%s", raw)
+	}
+
+	ss := newSessions()
+	token, _ := ss.create(7)
+	old := time.Now().Add(-50 * time.Minute)
+	ss.m[digest(token)].seen = old
+	if ss.get(token, false) == nil || !ss.m[digest(token)].seen.Equal(old) {
+		t.Fatal("a live update kept the session alive")
+	}
+	ss.get(token, true)
+	if ss.m[digest(token)].seen.Equal(old) {
+		t.Fatal("a click did not keep the session alive")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"relay/activity"
 	"relay/core"
 	"relay/internal/fakexui"
 	"relay/store"
@@ -54,21 +55,24 @@ func (f *fakeTelegram) messages() string {
 	return strings.Join(f.sent, "\n---\n")
 }
 
-func TestLinkAlertsAndDailyBackup(t *testing.T) {
-	st, _ := store.Open(filepath.Join(t.TempDir(), "data.json"))
+func TestLinkAlertsFeedAndDailyBackup(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(filepath.Join(dir, "data.json"))
+	log, _ := activity.Open(filepath.Join(dir, "activity.log"), 365)
+	defer log.Close()
 	st.Update(func(d *store.Data) error {
 		d.Settings.XUIURL, d.Settings.XUIToken = "http://127.0.0.1:1/x/", "t"
 		d.Settings.TelegramToken, d.Settings.TelegramOn, d.Settings.BackupTime = "1:abc", true, "03:30"
 		return nil
 	})
 	panel := fakexui.New()
-	svc := core.New(st)
+	svc := core.New(st, log)
 	svc.Transport = panel
 	svc.Connect()
 	svc.Bootstrap("admin", "A-long-test-password!")
-	svc.Sync()
-	var admin int64
-	st.Read(func(d *store.Data) { admin = d.Admin().ID })
+	svc.Refresh()
+	var admin core.Who
+	st.Read(func(d *store.Data) { admin = core.Who{ID: d.Admin().ID} })
 
 	tg := &fakeTelegram{}
 	srv := httptest.NewServer(tg)
@@ -77,7 +81,7 @@ func TestLinkAlertsAndDailyBackup(t *testing.T) {
 	b.APIBase = srv.URL
 
 	// The admin links their chat with a code from the Account page.
-	code, err := b.NewCode(admin)
+	code, err := b.NewCode(admin.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,16 +93,26 @@ func TestLinkAlertsAndDailyBackup(t *testing.T) {
 		t.Fatalf("link reply: %s", tg.messages())
 	}
 
-	// A reseller asks for data: the admin gets the request with buttons.
-	b.scanEvents() // sets the starting point
+	// A reseller creates and quickly deletes a customer, then asks for data.
 	id, _ := svc.CreateReseller(admin, core.ResellerForm{Username: "seller", Password: "A-long-test-password!", Tag: "seller", Volume: "10", Expires: time.Now().Add(48 * time.Hour).Unix(), Inbounds: []int{1}})
-	if err := svc.CreateRequest(id, "50", 0, "more please"); err != nil {
+	seller := core.Who{ID: id, IP: "198.51.100.7"}
+	cid, err := svc.CreateCustomer(seller, core.CustomerForm{Email: "ali", Volume: "2", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	b.scanEvents()
+	if err := svc.DeleteCustomer(seller, cid); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.CreateRequest(seller, "50", 0, "more please"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond) // alerts are queued as entries arrive
 	b.flush()
-	if !strings.Contains(tg.messages(), "<b>seller</b> asks for <b>50 GB</b>") {
-		t.Fatalf("request alert missing: %s", tg.messages())
+	got := tg.messages()
+	for _, want := range []string{"<b>seller</b> created customer <b>ali</b>", "198.51.100.7", "Quick delete", "<b>seller</b> asks for <b>50 GB</b>"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
 	}
 
 	// The daily backup goes out once, at the chosen time.

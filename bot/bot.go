@@ -19,15 +19,15 @@ import (
 // Prefs are the kinds of messages each role can switch on or off: key, label, on by default.
 var Prefs = map[string][][3]string{
 	"admin": {
-		{"attention", "Things that need me (unfinished or changed customers)", "1"},
-		{"changes", "Customers changed in 3X-UI and accepted automatically, with Undo", "1"},
+		{"reseller_actions", "Everything resellers do (create, edit, delete, sign in…), as it happens", "1"},
+		{"quick_delete", "Warning when a reseller deletes a customer within 24 hours of creating it", "1"},
+		{"refused", "Changes 3X-UI refused or Relay could not confirm", "1"},
 		{"requests", "Requests from resellers for more data", "1"},
 		{"sync", "3X-UI unreachable and back again", "1"},
 		{"plans", "Reseller plans almost used up or about to end", "1"},
 		{"removals", "Customers or inbounds deleted in 3X-UI", "1"},
-		{"sales", "Every customer a reseller creates or deletes", ""},
-		{"jobs", "Bulk changes finished", "1"},
-		{"logins", "Each admin sign-in", ""},
+		{"changes", "Customers changed directly in 3X-UI", ""},
+		{"logins", "Admin sign-ins and failed sign-in attempts", "1"},
 		{"daily", "Daily report", "1"},
 		{"backup", "Daily backup file", "1"},
 	},
@@ -90,7 +90,11 @@ type code struct {
 
 // New makes the bot. panelURL returns the panel's public address (for "Open" buttons).
 func New(svc *core.Service, panelURL func() string) *Bot {
-	return &Bot{svc: svc, st: svc.Store, panelURL: panelURL, codes: map[string]code{}}
+	b := &Bot{svc: svc, st: svc.Store, panelURL: panelURL, codes: map[string]code{}}
+	if svc.Log != nil {
+		svc.Log.OnAdd(b.event) // every new activity line, as it happens
+	}
+	return b
 }
 
 func (b *Bot) settings() (token string, on bool) {

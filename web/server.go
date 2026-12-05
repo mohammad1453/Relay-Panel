@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"log"
@@ -62,7 +63,7 @@ func New(svc *core.Service, bot Bot, base string, secure bool) (*Server, error) 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /static/", staticFiles())
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"ok"}`)) })
+	mux.HandleFunc("GET /healthz", s.health)
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("POST /logout", s.auth(s.logout))
@@ -77,11 +78,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /customers/{id}/edit", s.auth(s.customerUpdate))
 	mux.HandleFunc("GET /customers/{id}/links", s.auth(s.customerLinks))
 	mux.HandleFunc("POST /customers/{id}/delete", s.auth(s.customerDelete))
-	mux.HandleFunc("POST /customers/{id}/accept", s.admin(s.customerAccept))
-	mux.HandleFunc("POST /customers/{id}/undo", s.admin(s.customerUndo))
-	mux.HandleFunc("POST /customers/{id}/check", s.admin(s.customerCheck))
-	mux.HandleFunc("POST /customers/{id}/done", s.admin(s.customerDone))
-	mux.HandleFunc("POST /customers/{id}/cancel", s.admin(s.customerCancel))
+	mux.HandleFunc("POST /customers/{id}/toggle", s.auth(s.customerToggle))
 	mux.HandleFunc("GET /bulk", s.auth(s.bulkPage))
 	mux.HandleFunc("POST /bulk", s.auth(s.bulkStep))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.jobPage))
@@ -95,17 +92,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /resellers/{id}/adjust", s.admin(s.resellerAdjust))
 	mux.HandleFunc("POST /resellers/{id}/delete", s.admin(s.resellerDelete))
 	mux.HandleFunc("GET /inbounds", s.admin(s.inboundList))
-	mux.HandleFunc("GET /attention", s.admin(s.attentionPage))
+	mux.HandleFunc("GET /requests", s.admin(s.requestsPage))
 	mux.HandleFunc("POST /requests/{id}/approve", s.admin(s.requestApprove))
 	mux.HandleFunc("POST /requests/{id}/decline", s.admin(s.requestDecline))
 	mux.HandleFunc("GET /requests/new", s.auth(s.requestNew))
 	mux.HandleFunc("POST /requests/new", s.auth(s.requestCreate))
 	mux.HandleFunc("GET /activity", s.auth(s.activityPage))
+	mux.HandleFunc("GET /activity.csv", s.auth(s.activityCSV))
 
 	mux.HandleFunc("GET /settings", s.admin(s.settingsPage))
 	mux.HandleFunc("POST /settings/subscription", s.admin(s.settingsSubscription))
 	mux.HandleFunc("POST /settings/xui", s.admin(s.settingsXUI))
-	mux.HandleFunc("POST /settings/remote-changes", s.admin(s.settingsRemoteChanges))
+	mux.HandleFunc("POST /settings/log", s.admin(s.settingsLog))
 	mux.HandleFunc("POST /settings/telegram", s.admin(s.settingsTelegram))
 	mux.HandleFunc("POST /settings/telegram/test", s.admin(s.settingsTelegramTest))
 	mux.HandleFunc("POST /settings/backup/telegram", s.admin(s.backupToTelegram))
@@ -184,7 +182,9 @@ func (s *Server) protect(next http.Handler) http.Handler {
 
 		st := &reqState{}
 		if c, err := r.Cookie(cookieName); err == nil {
-			if sess := s.sessions.get(c.Value); sess != nil {
+			// The page's own updates don't count as activity: a forgotten open tab still signs out after an hour.
+			live := r.Method == http.MethodGet && r.Header.Get("X-Relay-Live") == "1"
+			if sess := s.sessions.get(c.Value, !live); sess != nil {
 				st.token, st.csrf = c.Value, sess.csrf
 				if sess.userID != 0 {
 					s.st.Read(func(d *store.Data) {
@@ -401,7 +401,7 @@ func expired(s *session, now time.Time) bool {
 	return now.Sub(s.created) > sessionLifetime || now.Sub(s.seen) > sessionIdle
 }
 
-func (ss *sessions) get(token string) *session {
+func (ss *sessions) get(token string, touch bool) *session {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	sess := ss.m[digest(token)]
@@ -412,7 +412,9 @@ func (ss *sessions) get(token string) *session {
 		delete(ss.m, digest(token))
 		return nil
 	}
-	sess.seen = time.Now()
+	if touch {
+		sess.seen = time.Now()
+	}
 	copy := *sess
 	return &copy
 }
@@ -494,4 +496,16 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// health answers "is Relay running". Asked from the server itself (relay
+// status), it also says how the connection to 3X-UI is doing.
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	out := map[string]any{"status": "ok"}
+	if ip := net.ParseIP(clientIP(r)); ip != nil && ip.IsLoopback() {
+		st := s.svc.Live.Status()
+		out["xui_ok"], out["xui_failing"], out["xui_error"], out["xui_version"] = st.OK, st.Failing, st.Code, st.Version
+	}
+	json.NewEncoder(w).Encode(out)
 }

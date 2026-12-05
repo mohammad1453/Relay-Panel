@@ -3,9 +3,11 @@ package web
 import (
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"relay/activity"
 	"relay/bot"
 	"relay/core"
 	"relay/store"
@@ -38,7 +40,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		s.loginForm(w, r, http.StatusTooManyRequests, username, "invalid_login")
 		return
 	}
-	id := s.svc.Login(username, r.PostFormValue("password"))
+	id := s.svc.Login(username, r.PostFormValue("password"), clientIP(r))
 	if id == 0 {
 		s.limits.allow(ipKey, 8, 15*time.Minute)
 		s.limits.allow(userKey, 50, 15*time.Minute)
@@ -55,6 +57,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	s.svc.Logout(who(r))
 	s.sessions.drop(state(r).token)
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: s.base + "/", MaxAge: -1, HttpOnly: true, Secure: s.secure, SameSite: http.SameSiteStrictMode})
 	s.redirect(w, r, "/login", "", "")
@@ -90,7 +93,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		s.account(w, r, http.StatusTooManyRequests, map[string]any{"PageError": "rate_limited"})
 		return
 	}
-	err := s.svc.ChangePassword(u.ID, r.PostFormValue("current_password"), r.PostFormValue("new_password"))
+	err := s.svc.ChangePassword(who(r), r.PostFormValue("current_password"), r.PostFormValue("new_password"))
 	if err != nil {
 		code := core.Code(err)
 		if code == "wrong_password" {
@@ -151,21 +154,21 @@ func (s *Server) telegramPrefs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
 	now := time.Now().Unix()
-	data := map[string]any{}
+	live := s.svc.Live
+	data := map[string]any{"XUI": live.Status()}
+	// Recent activity: for the admin what resellers did, for a reseller their own.
+	f := activity.Filter{}
+	if u.IsAdmin() {
+		f.Role = "reseller"
+	}
+	recent, _ := s.svc.Log.Query(visibleFilter(u, f), 0, 8)
 	s.st.Read(func(d *store.Data) {
-		all, _ := events(d, u, "", 0, 0, 40)
-		var feed []EventRow
-		for _, e := range all {
-			if e.Kind != "login" && len(feed) < 8 { // sign-ins are on the Activity page
-				feed = append(feed, e)
-			}
-		}
-		data["Feed"] = feed
+		data["Feed"] = eventRows(d, u, recent)
 		if u.IsAdmin() {
 			var resellers []ResellerRow
 			var size, sold int64
 			for _, x := range d.Resellers() {
-				row := resellerRow(d, x, now)
+				row := resellerRow(d, live, x, now)
 				resellers = append(resellers, row)
 				if row.Active {
 					size += row.Plan.Size
@@ -176,50 +179,39 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			if len(resellers) > 6 {
 				resellers = resellers[:6]
 			}
-			online, active := 0, 0
+			online, requests := 0, 0
 			for _, c := range d.Customers {
-				if c.Online && c.Seen > now-120 {
+				if live.Online(c.Email) {
 					online++
 				}
-				if store.Bool(c.Client, "enable", true) {
-					active++
+			}
+			for _, r := range d.Requests {
+				if r.Status == "pending" {
+					requests++
 				}
 			}
 			data["Resellers"] = resellers
 			data["ResellerCount"] = len(d.Resellers())
 			data["Customers"] = len(d.Customers)
-			data["Enabled"] = active
 			data["Online"] = online
-			data["Attention"] = len(attentionItems(d))
+			data["Requests"] = requests
 			data["Size"], data["Sold"] = size, sold
-			data["Inbounds"] = len(d.Inbounds)
-			data["Mode"], data["XUIVersion"] = d.State.XUIMode, d.State.XUIVersion
-			data["Backup"] = d.State.LastBackupDay
-			data["BackupError"] = d.State.LastBackupError
+			data["Inbounds"] = len(live.Inbounds())
+			data["Backup"], data["BackupError"] = d.State.LastBackupDay, d.State.LastBackupError
 			return
 		}
-		me := d.User(u.ID)
-		row := resellerRow(d, me, now)
-		data["Me"] = row
+		data["Me"] = resellerRow(d, live, d.User(u.ID), now)
 		counts := map[string]int{}
 		for _, c := range d.Customers {
-			if c.OwnerID != u.ID {
-				continue
-			}
-			cr := rowOf(d, c, now)
-			counts[cr.State]++
-			if cr.Online && cr.Fresh {
-				counts["online"]++
+			if c.OwnerID == u.ID {
+				row := rowOf(d, live, c, now)
+				counts[row.State]++
+				if row.Online {
+					counts["online"]++
+				}
 			}
 		}
 		data["Counts"] = counts
-		var moves []store.Move
-		for i := len(d.Moves) - 1; i >= 0 && len(moves) < 8; i-- {
-			if m := d.Moves[i]; m.UserID == u.ID && m.Kind != "accept" {
-				moves = append(moves, *m)
-			}
-		}
-		data["Moves"] = moves
 		for i := len(d.Requests) - 1; i >= 0; i-- {
 			if d.Requests[i].UserID == u.ID {
 				req := *d.Requests[i]
@@ -232,11 +224,11 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) syncNow(w http.ResponseWriter, r *http.Request) {
-	if !s.limits.allow("sync:"+r.PostFormValue("csrf"), 1, 10*time.Second) {
+	if !s.limits.allow("sync:"+strconv.FormatInt(userOf(r).ID, 10), 1, 5*time.Second) {
 		s.redirectBack(w, r, "", "sync_too_soon")
 		return
 	}
-	if err := s.svc.TrySync(); err != nil {
+	if err := s.svc.RefreshNow(); err != nil {
 		s.fail(w, r, err)
 		return
 	}
