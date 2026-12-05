@@ -30,9 +30,27 @@ import (
 )
 
 // Error is a 3X-UI problem with a short code the panel can explain.
-type Error struct{ Code string }
+// Msg is what 3X-UI itself said, when it said something.
+type Error struct {
+	Code string
+	Msg  string
+}
 
-func (e *Error) Error() string { return e.Code }
+func (e *Error) Error() string {
+	if e.Msg != "" {
+		return e.Code + ": " + e.Msg
+	}
+	return e.Code
+}
+
+// Message returns what 3X-UI said about err, or "".
+func Message(err error) string {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Msg
+	}
+	return ""
+}
 
 func fail(code string) error { return &Error{Code: code} }
 
@@ -71,15 +89,21 @@ type Config struct {
 }
 
 // Client is a connection to one 3X-UI panel. It is safe for concurrent use.
+//
+// No lock is held while waiting for 3X-UI: a slow or unreachable panel only
+// slows the request that talks to it, never the pages that just read Relay's data.
 type Client struct {
-	cfg      Config
-	http     *http.Client
-	mu       sync.Mutex
+	cfg  Config
+	http *http.Client
+
+	mu       sync.Mutex // guards the fields below; never held during network I/O
 	loggedIn bool
 	csrf     string
 	mode     string
 	version  string
 	removed  map[string]map[string]any // classic: last settings of clients just removed, to move them
+
+	authMu sync.Mutex // one sign-in or API detection at a time
 }
 
 // Record is a client as 3X-UI reports it.
@@ -185,8 +209,11 @@ func (c *Client) do(method, path string, body any, headers map[string]string) (j
 	if c.cfg.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.cfg.Token)
 	}
-	if c.csrf != "" {
-		req.Header.Set("X-CSRF-Token", c.csrf)
+	c.mu.Lock()
+	csrf := c.csrf
+	c.mu.Unlock()
+	if csrf != "" {
+		req.Header.Set("X-CSRF-Token", csrf)
 	}
 	for k, v := range headers {
 		if strings.EqualFold(k, "Host") {
@@ -202,7 +229,9 @@ func (c *Client) do(method, path string, body any, headers map[string]string) (j
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == 401 || resp.StatusCode == 403 || resp.StatusCode >= 300 && resp.StatusCode < 400:
+		c.mu.Lock()
 		c.loggedIn = false
+		c.mu.Unlock()
 		return nil, fail("remote_auth")
 	case resp.StatusCode == 404:
 		return nil, fail("remote_not_found")
@@ -215,24 +244,35 @@ func (c *Client) do(method, path string, body any, headers map[string]string) (j
 	}
 	var envelope struct {
 		Success bool            `json:"success"`
+		Msg     string          `json:"msg"`
 		Obj     json.RawMessage `json:"obj"`
 	}
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, fail("remote_unavailable")
 	}
 	if !envelope.Success {
-		return nil, fail("remote_rejected")
+		msg := strings.TrimSpace(envelope.Msg)
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return nil, &Error{Code: "remote_rejected", Msg: msg}
 	}
 	return envelope.Obj, nil
+}
+
+func (c *Client) setCSRF(raw json.RawMessage) {
+	var token string
+	if json.Unmarshal(raw, &token) == nil && token != "" {
+		c.mu.Lock()
+		c.csrf = token
+		c.mu.Unlock()
+	}
 }
 
 func (c *Client) login() error {
 	// Newer panels want a CSRF token for the login form; older ones have no such endpoint.
 	if raw, err := c.do("GET", "csrf-token", nil, nil); err == nil {
-		var token string
-		if json.Unmarshal(raw, &token) == nil && token != "" {
-			c.csrf = token
-		}
+		c.setCSRF(raw)
 	} else if code := Code(err); code != "remote_not_found" && code != "remote_rejected" && code != "remote_unavailable" {
 		return err
 	}
@@ -240,97 +280,109 @@ func (c *Client) login() error {
 		return err
 	}
 	if raw, err := c.do("GET", "csrf-token", nil, nil); err == nil {
-		var token string
-		if json.Unmarshal(raw, &token) == nil && token != "" {
-			c.csrf = token
-		}
+		c.setCSRF(raw)
 	}
+	c.mu.Lock()
 	c.loggedIn = true
+	c.mu.Unlock()
 	return nil
 }
 
 func (c *Client) detect() error {
+	version := ""
 	if raw, err := c.do("GET", "panel/api/server/status", nil, nil); err == nil {
 		var status struct {
 			PanelVersion string `json:"panelVersion"`
 		}
 		if json.Unmarshal(raw, &status) == nil && status.PanelVersion != "" {
-			c.version = strings.TrimPrefix(status.PanelVersion, "v")
+			version = strings.TrimPrefix(status.PanelVersion, "v")
 		}
 	} else if Code(err) == "remote_auth" {
 		return err
 	}
+	mode := ModeClassic
 	raw, err := c.do("GET", "panel/api/clients/list", nil, nil)
-	if err == nil {
-		var rows []any
-		if json.Unmarshal(raw, &rows) == nil {
-			c.mode = ModeClients
-			return nil
-		}
-	} else if code := Code(err); code != "remote_not_found" && code != "remote_rejected" {
-		return err
-	}
-	raw, err = c.do("GET", "panel/api/inbounds/list", nil, nil)
-	if err != nil {
-		return err
-	}
 	var rows []any
-	if json.Unmarshal(raw, &rows) != nil {
-		return fail("remote_schema")
+	switch {
+	case err == nil && json.Unmarshal(raw, &rows) == nil:
+		mode = ModeClients
+	case err != nil && Code(err) != "remote_not_found" && Code(err) != "remote_rejected":
+		return err
+	default:
+		raw, err = c.do("GET", "panel/api/inbounds/list", nil, nil)
+		if err != nil {
+			return err
+		}
+		if json.Unmarshal(raw, &rows) != nil {
+			return fail("remote_schema")
+		}
 	}
-	c.mode = ModeClassic
+	c.mu.Lock()
+	c.mode, c.version = mode, version
+	c.mu.Unlock()
 	return nil
 }
 
-func (c *Client) ready() error {
+// ready signs in and detects the API when that has not happened yet.
+func (c *Client) ready() (string, error) {
 	if c.cfg.URL == "" {
-		return fail("remote_unconfigured")
+		return "", fail("remote_unconfigured")
 	}
-	if c.cfg.Token == "" && !c.loggedIn {
+	c.mu.Lock()
+	mode, loggedIn := c.mode, c.loggedIn
+	c.mu.Unlock()
+	if mode != "" && (loggedIn || c.cfg.Token != "") {
+		return mode, nil
+	}
+	c.authMu.Lock()
+	defer c.authMu.Unlock()
+	c.mu.Lock()
+	mode, loggedIn = c.mode, c.loggedIn
+	c.mu.Unlock()
+	if c.cfg.Token == "" && !loggedIn {
 		if err := c.login(); err != nil {
-			return err
+			return "", err
 		}
 	}
-	if c.mode == "" {
-		return c.detect()
+	if mode == "" {
+		if err := c.detect(); err != nil {
+			return "", err
+		}
 	}
-	return nil
+	m, _ := c.Info()
+	return m, nil
 }
 
 // call runs one API request below panel/api/, signing in first if needed.
 func (c *Client) call(method, path string, body any, headers map[string]string) (json.RawMessage, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.ready(); err != nil {
+	if _, err := c.ready(); err != nil {
 		return nil, err
 	}
 	raw, err := c.do(method, "panel/api/"+path, body, headers)
-	if err != nil {
-		if Code(err) == "remote_auth" && c.cfg.Token == "" {
-			// The session expired: sign in again and repeat a read.
-			if lerr := c.login(); lerr != nil {
-				return nil, lerr
-			}
-			if method == "GET" {
-				return c.do(method, "panel/api/"+path, body, headers)
-			}
-		}
-		if Code(err) == "remote_not_found" {
-			c.mode = "" // the panel was upgraded or downgraded; detect again next time
-		}
-		return nil, err
+	if err == nil {
+		return raw, nil
 	}
-	return raw, nil
+	if Code(err) == "remote_auth" && c.cfg.Token == "" {
+		// The session expired: sign in again and repeat a read.
+		c.authMu.Lock()
+		lerr := c.login()
+		c.authMu.Unlock()
+		if lerr != nil {
+			return nil, lerr
+		}
+		if method == "GET" {
+			return c.do(method, "panel/api/"+path, body, headers)
+		}
+	}
+	if Code(err) == "remote_not_found" {
+		c.mu.Lock()
+		c.mode = "" // the panel was upgraded or downgraded; detect again next time
+		c.mu.Unlock()
+	}
+	return nil, err
 }
 
-func (c *Client) currentMode() (string, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.ready(); err != nil {
-		return "", err
-	}
-	return c.mode, nil
-}
+func (c *Client) currentMode() (string, error) { return c.ready() }
 
 // Check signs in and detects the API. Used by the installer and Settings.
 func (c *Client) Check() error {
@@ -458,6 +510,15 @@ func num(v any) int64 {
 	return 0
 }
 
+// ClientsWith is Clients for a caller that just read the inbounds: classic
+// panels keep clients inside inbounds, so they are not read a second time.
+func (c *Client) ClientsWith(inbounds []*Inbound) ([]*Record, error) {
+	if mode, _ := c.Info(); mode == ModeClassic && inbounds != nil {
+		return classicClients(inbounds), nil
+	}
+	return c.Clients()
+}
+
 // Online lists the emails of connected clients.
 func (c *Client) Online() ([]string, error) {
 	mode, err := c.currentMode()
@@ -520,7 +581,7 @@ func (c *Client) Create(client map[string]any, inbounds []int) error {
 	if mode == ModeClassic {
 		return c.classicCreate(client, inbounds)
 	}
-	_, err = c.call("POST", "clients/add", map[string]any{"client": client, "inboundIds": inbounds}, nil)
+	_, err = c.call("POST", "clients/add", map[string]any{"client": CleanClient(client), "inboundIds": inbounds}, nil)
 	return err
 }
 
@@ -533,7 +594,7 @@ func (c *Client) Update(email string, client map[string]any) error {
 	if mode == ModeClassic {
 		return c.classicUpdate(email, client)
 	}
-	_, err = c.call("POST", "clients/update/"+url.PathEscape(email), client, nil)
+	_, err = c.call("POST", "clients/update/"+url.PathEscape(email), CleanClient(client), nil)
 	return err
 }
 
@@ -716,10 +777,8 @@ func classicClient(payload map[string]any, ib *Inbound, base map[string]any) map
 	for k, v := range base {
 		out[k] = v
 	}
-	for k, v := range payload {
-		if v != nil {
-			out[k] = v
-		}
+	for k, v := range CleanClient(payload) {
+		out[k] = v
 	}
 	switch ib.Protocol {
 	case "shadowsocks":

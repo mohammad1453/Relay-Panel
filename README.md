@@ -40,19 +40,26 @@ The installer asks a few questions: the panel port, a secret web path, the serve
 
 Requirements: a Linux server with systemd (Debian or Ubuntu), x86_64 or arm64, and 3X-UI 2.x or newer. On 3X-UI 3.1 and newer every feature works; on 2.x and 3.0 each customer gets one inbound.
 
-## Move to another server (or from the old Relay)
+## Move to another server
 
 All of Relay is one file. To move it:
 
-1. On the old server make a backup:
-   - **This version:** `relay backup` (or *Settings → Download backup*, or the daily file the Telegram bot sends you).
-   - **The old Python Relay (1.x):** `sudo bash /opt/3xui-reseller/backup.sh`. It writes `/var/backups/3xui-reseller/relay-….tar.gz`. Its `/var/lib/3xui-reseller/app.db` works too.
+1. On the old server make a backup: `relay backup` (or *Settings → Download backup*, or the daily file the Telegram bot sends you).
 2. Copy that file and the `relay` program to the new server.
-3. On the new server: `./relay install --restore relay-backup-….json` (or the `.tar.gz`, `.json.gz` or `app.db`).
+3. On the new server: `./relay install --restore relay-backup-….json` (a `.json.gz` from Telegram works too).
 
-Resellers, plans, customers, requests, Telegram links and passwords come along. The installer asks for the 3X-UI address again, since it usually changes with the server. After the move, remove the old Relay from the old server with `relay uninstall-old` (old version) or `relay uninstall` (this version).
+Resellers, plans, customers, requests, Telegram links and passwords come along. The installer asks for the 3X-UI address again, since it usually changes with the server. Then remove Relay from the old server with `relay uninstall`.
 
 If Relay finds that most customers are missing in 3X-UI (usually because it is connected to the wrong 3X-UI), it keeps them and asks you instead of removing them.
+
+**Coming from the old Python Relay (1.x)?** Import its backup once with version 2.0.0, which still has the importer, then update:
+
+```bash
+RELAY_VERSION=v2.0.0 bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh) --restore /root/relay-….tar.gz
+relay update
+```
+
+Remove the old version from its server with `relay uninstall-old`.
 
 ## Everyday commands
 
@@ -108,7 +115,6 @@ Demo sign-ins: `admin` and `ali-shop`, password `A-long-test-password!`.
 | `web/` | the panel: pages, sign-in, templates, CSS |
 | `bot/` | the Telegram bot |
 | `ops/` | install, update, backup, uninstall |
-| `legacy/` | import from the old Python version |
 | `main.go` | the commands |
 
 Releases: put the new version in `VERSION` and push to `main`; GitHub Actions tests, builds `relay-linux-amd64` and `relay-linux-arm64`, and publishes them.

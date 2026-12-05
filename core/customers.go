@@ -262,6 +262,9 @@ func (s *Service) limitAndExpiry(f CustomerForm, c *store.Customer) (int64, int6
 	if err != nil {
 		return 0, 0, err
 	}
+	if c != nil && strings.TrimSpace(f.Volume) == GBText(c.Limit) {
+		limit = c.Limit // shown rounded on the form; unchanged means exactly the same
+	}
 	if f.FirstUse {
 		if c != nil && c.Expiry > 0 {
 			return 0, 0, Err("use_fixed_expiry") // the first connection already happened
@@ -388,48 +391,81 @@ func (s *Service) send(cid int64) (string, error) {
 	rec := find(records, c.Email)
 	if err := s.preflight(&c, &p, rec, records); err != nil {
 		s.cancel(cid, "")
+		if err == errChangedInXUI {
+			// Changed in 3X-UI since the last sync. With "3X-UI wins", take
+			// those values now so the person can look and save again.
+			taken := false
+			s.Store.Update(func(d *store.Data) error {
+				if x := d.Customer(cid); x != nil && x.Pending == nil && d.Settings.RemoteChanges != "ask" {
+					s.accept(d, nil, x, rec, true)
+					taken = true
+				}
+				return nil
+			})
+			if taken {
+				return "", ErrStatus("remote_changed_taken", 409)
+			}
+		}
 		return "", err
 	}
 	used := int64(-1)
 	if rec != nil && rec.HasTraffic {
 		used = rec.Up + rec.Down
 	}
-	s.Store.Update(func(d *store.Data) error {
+	// Written together with the result below (one disk write less per change).
+	s.Store.UpdateLater(func(d *store.Data) {
 		if x := d.Customer(cid); x != nil && x.Pending != nil {
 			x.Pending.Used = used
 			x.Pending.Client = p.Client
 		}
-		return nil
 	})
 
-	// 2. Send. An error here does not mean nothing happened: 3X-UI may have
-	// applied it anyway, so the change stays pending and the sync confirms it.
+	// 2. Send. An error here does not always mean nothing happened: a timeout
+	// may hide a change 3X-UI applied, so 3X-UI is read again to find out.
+	var sendErr error
 	switch p.Kind {
 	case "create":
-		err = remote.Create(p.Client, p.Inbound)
+		sendErr = remote.Create(p.Client, p.Inbound)
 	case "update":
-		if err = remote.Update(c.Email, p.Client); err == nil {
-			err = remote.Move(c.Email, rec.InboundIDs, p.Inbound)
+		if sendErr = remote.Update(c.Email, p.Client); sendErr == nil {
+			sendErr = remote.Move(c.Email, rec.InboundIDs, p.Inbound)
 		}
 	case "delete":
 		if rec != nil {
-			err = remote.Delete(c.Email)
+			sendErr = remote.Delete(c.Email)
 		}
-	}
-	if err != nil {
-		return Waiting, nil
 	}
 
 	// 3. Read back and record the result.
 	records, err = remote.Clients()
 	if err != nil {
-		return Waiting, nil
+		return Waiting, nil // the sync confirms it as soon as 3X-UI answers again
 	}
-	if s.resolve(cid, find(records, c.Email), false) {
+	after := find(records, c.Email)
+	if s.resolve(cid, after, false) {
 		return Done, nil
+	}
+	if sendErr != nil && xui.Code(sendErr) == "remote_rejected" && unchanged(p.Kind, after, &c) {
+		// 3X-UI said no and nothing changed there: say so now, with its reason.
+		s.cancel(cid, "")
+		return "", sendErr
 	}
 	return Waiting, nil
 }
+
+// unchanged reports whether 3X-UI still has what it had before the change.
+func unchanged(kind string, rec *xui.Record, c *store.Customer) bool {
+	switch kind {
+	case "create":
+		return rec == nil
+	case "delete":
+		return rec != nil
+	}
+	return rec != nil && matches(rec, c.Client, c.Inbound)
+}
+
+// errChangedInXUI: 3X-UI has other values than Relay (changed there since the last sync).
+var errChangedInXUI = ErrStatus("remote_changed", 409)
 
 // preflight checks the 3X-UI copy before a change is sent.
 func (s *Service) preflight(c *store.Customer, p *store.Pending, rec *xui.Record, records []*xui.Record) error {
@@ -443,7 +479,7 @@ func (s *Service) preflight(c *store.Customer, p *store.Pending, rec *xui.Record
 			return ErrStatus("remote_missing", 409)
 		}
 		if !matches(rec, c.Client, c.Inbound) {
-			return ErrStatus("remote_changed", 409)
+			return errChangedInXUI
 		}
 		// A "days from first connection" customer may have connected since the form was opened.
 		want, before := store.Int(p.Client, "expiryTime"), store.Int(c.Client, "expiryTime")
@@ -539,6 +575,11 @@ func (s *Service) resolve(cid int64, rec *xui.Record, force bool) bool {
 }
 
 // commitIfApplied finishes a pending change if 3X-UI shows it (call inside Update).
+//
+// 3X-UI may store a change slightly differently than it was sent (it fills
+// in or normalizes fields). A create counts as applied when the client
+// exists; an edit when 3X-UI's copy matches the change, or no longer matches
+// what Relay had before. Relay then takes 3X-UI's values as they are.
 func (s *Service) commitIfApplied(d *store.Data, c *store.Customer, rec *xui.Record, force bool) bool {
 	p := c.Pending
 	switch p.Kind {
@@ -548,51 +589,64 @@ func (s *Service) commitIfApplied(d *store.Data, c *store.Customer, rec *xui.Rec
 		}
 		s.commitDelete(d, c)
 		return true
-	default:
-		if rec == nil || (!force && !matches(rec, p.Client, p.Inbound)) {
+	case "create":
+		if rec == nil {
 			return false
 		}
-		s.commitChange(d, c, rec)
-		return true
+	default:
+		if rec == nil || !force && !matches(rec, p.Client, p.Inbound) && matches(rec, c.Client, c.Inbound) {
+			return false
+		}
 	}
+	s.commitChange(d, c, rec)
+	return true
 }
 
-// commitChange records a create or edit that 3X-UI confirmed.
+// commitChange records a create or edit that 3X-UI applied, using 3X-UI's values.
 func (s *Service) commitChange(d *store.Data, c *store.Customer, rec *xui.Record) {
 	p := c.Pending
 	owner := d.User(c.OwnerID)
 	actor := d.User(p.Actor)
-	newLimit := store.Int(p.Client, "totalGB")
-	refund := int64(0)
-	if p.Kind == "update" && p.Used >= 0 && owner != nil && !owner.IsAdmin() {
-		refund = Refund(c.Limit, newLimit, p.Used, c.Paid)
+	client := store.Clone(p.Client)
+	for _, f := range acceptFields {
+		if v, ok := rec.Raw[f]; ok {
+			client[f] = v
+		}
 	}
+	if rec.UUID != "" {
+		client["id"] = rec.UUID
+	}
+	client["expiryTime"] = rec.Expiry
+	client = xui.CleanClient(client)
+	newLimit := store.Int(client, "totalGB")
+	if newLimit <= 0 {
+		newLimit = store.Int(p.Client, "totalGB") // "unlimited" in 3X-UI: keep the sold size
+	}
+	oldLimit := c.Limit
+	if p.Kind == "create" {
+		oldLimit = 0
+	}
+	// Charge what 3X-UI really got, never more than was held for it.
+	charge := min64(p.Charge, max64(0, newLimit-oldLimit))
+	refund := int64(0)
 	if owner != nil && owner.Plan != nil && !owner.IsAdmin() {
 		pl := owner.Plan
 		pl.Held = max64(0, pl.Held-p.Charge)
-		refund = min64(refund, pl.Sold+p.Charge)
-		pl.Sold += p.Charge - refund
-		c.Paid = max64(0, c.Paid+p.Charge-refund)
-		if p.Charge > 0 {
-			s.addMove(d, owner.ID, "sale", p.Charge, c.Email, actor)
+		if p.Kind == "update" && p.Used >= 0 {
+			refund = min64(Refund(c.Limit, newLimit, p.Used, c.Paid), pl.Sold+charge)
+		}
+		pl.Sold += charge - refund
+		c.Paid = max64(0, c.Paid+charge-refund)
+		if charge > 0 {
+			s.addMove(d, owner.ID, "sale", charge, c.Email, actor)
 		}
 		if refund > 0 {
 			s.addMove(d, owner.ID, "refund", refund, c.Email, actor)
 		}
 	}
-	client := store.Clone(p.Client)
-	// Keep the credentials 3X-UI generated, so later full updates send them back.
-	for _, field := range []string{"password", "auth", "privateKey", "publicKey", "preSharedKey", "keepAlive", "secret", "adTag", "flow", "security", "forwardedPorts", "allowedIPs"} {
-		if v, ok := rec.Raw[field]; ok {
-			client[field] = v
-		}
-	}
-	client["expiryTime"] = rec.Expiry
 	c.Client = client
-	c.Inbound = sortedUnique(p.Inbound)
-	if newLimit > 0 {
-		c.Limit = newLimit
-	}
+	c.Inbound = knownInbounds(d, rec.InboundIDs)
+	c.Limit = newLimit
 	c.Expiry = rec.Expiry
 	c.Pending = nil
 	c.Issue, c.Remote = "", nil
@@ -605,6 +659,17 @@ func (s *Service) commitChange(d *store.Data, c *store.Customer, rec *xui.Record
 		}
 		s.logEvent(d, actor, "customer_update", text, customerLink(c.ID), c.OwnerID, c.ID)
 	}
+}
+
+// knownInbounds keeps the inbound IDs Relay knows, sorted.
+func knownInbounds(d *store.Data, ids []int) []int {
+	var out []int
+	for _, id := range ids {
+		if d.Inbound(id) != nil {
+			out = append(out, id)
+		}
+	}
+	return sortedUnique(out)
 }
 
 // commitDelete removes a customer that is gone from 3X-UI and returns the

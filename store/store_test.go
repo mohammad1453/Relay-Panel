@@ -53,3 +53,22 @@ func TestRefusesNewerFormat(t *testing.T) {
 		t.Fatal("random JSON accepted")
 	}
 }
+
+func TestFailedUpdateKeepsChangesNotWrittenYet(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "data.json"))
+	s.Update(func(d *Data) error { d.Users = append(d.Users, &User{ID: 1, Username: "a"}); return nil })
+	s.UpdateLater(func(d *Data) { d.Users[0].LastLogin = 42 })
+	s.Update(func(d *Data) error { d.Users[0].Username = "x"; return errors.New("no") })
+	s.Read(func(d *Data) {
+		if d.Users[0].LastLogin != 42 || d.Users[0].Username != "a" {
+			t.Fatalf("%+v", d.Users[0])
+		}
+	})
+	s.Flush()
+	again, _ := Open(s.Path())
+	again.Read(func(d *Data) {
+		if d.Users[0].LastLogin != 42 {
+			t.Fatal("not flushed")
+		}
+	})
+}

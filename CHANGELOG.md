@@ -6,6 +6,26 @@ All notable changes to Relay are listed here. The format follows
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-05
+
+### Fixed
+- Edits did not reach 3X-UI. 3X-UI's client list gives `allowedIPs` as text but wants a list when a client is changed; Relay sent the text back and 3X-UI refused every edit of a customer that had been synced once. Relay now sends only the fields 3X-UI accepts, with the right types. Customers stuck in "Updating" from 2.0.0 are sorted out by the first syncs after the update.
+- When 3X-UI refuses a change, the page says so right away with 3X-UI's own reason, and nothing is charged, instead of "confirming…" and quietly going back later.
+- A change 3X-UI stores a little differently than it was sent (it fills in fields) is now recorded, instead of staying "Updating" forever.
+- Editing a customer that was just changed in 3X-UI: with "3X-UI wins", Relay takes those values and asks to save again, instead of an error.
+- Saving a customer without changing the data limit no longer changes it slightly (the form shows it rounded).
+- Pages were slow, up to 20 seconds, while 3X-UI was slow or down: Relay held a lock while waiting for 3X-UI. It no longer waits for 3X-UI on pages that only show data.
+- In "Ask me first" mode, the Telegram bot would repeat the alert about a waiting customer every minute.
+- A failed write of the data file was not tried again.
+- "Sync now" while a sync was running showed an error; it now waits for that sync.
+
+### Changed
+- Faster panel: the data file is written outside the lock pages use, only when something changed, and usage and online status at most once a minute. Pages and files are sent compressed, and the browser keeps CSS and JavaScript cached. Classic 3X-UI panels are read once per sync instead of twice.
+- Backups and Telegram uploads run apart from the sync.
+
+### Removed
+- The importer for the old Python version (1.x). Use 2.0.0 once to import old data, then update. The program is about 6 MB smaller.
+
 ## [2.0.0] - 2026-12-02
 
 Relay is rewritten as one Go program with one JSON data file. Screens and rules stay the same unless listed here.

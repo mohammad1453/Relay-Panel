@@ -22,13 +22,14 @@ func (s *Service) Sync() error {
 	s.syncMu.Lock()
 	defer s.syncMu.Unlock()
 	err := s.sync()
-	s.Store.Update(func(d *store.Data) error {
+	s.Store.UpdateIf(func(d *store.Data) (bool, error) {
+		was := d.State.SyncError
 		if err != nil {
 			d.State.SyncError, d.State.SyncErrorAt = Code(err), s.now()
 		} else {
 			d.State.SyncOK, d.State.SyncError = s.now(), ""
 		}
-		return nil
+		return d.State.SyncError != was, nil // the time of a good sync can wait for the next write
 	})
 	return err
 }
@@ -51,10 +52,22 @@ func (s *Service) RemoveMissing(actorID int64) error {
 	return s.Sync()
 }
 
-// TrySync is Sync, but returns sync_busy instead of waiting when one is running.
+// TrySync is "Sync now": when a sync is already running, it waits for that
+// one instead of starting another, since it brings the same fresh data.
 func (s *Service) TrySync() error {
 	if !s.syncMu.TryLock() {
-		return ErrStatus("sync_busy", 409)
+		s.syncMu.Lock()
+		s.syncMu.Unlock()
+		var failing string
+		s.Store.Read(func(d *store.Data) {
+			if d.State.SyncError != "" && d.State.SyncErrorAt >= d.State.SyncOK {
+				failing = d.State.SyncError
+			}
+		})
+		if failing != "" {
+			return ErrStatus(failing, 503)
+		}
+		return nil
 	}
 	s.syncMu.Unlock()
 	return s.Sync()
@@ -66,7 +79,7 @@ func (s *Service) sync() error {
 	if err != nil {
 		return err
 	}
-	records, err := remote.Clients()
+	records, err := remote.ClientsWith(inbounds)
 	if err != nil {
 		return err
 	}
@@ -82,7 +95,8 @@ func (s *Service) sync() error {
 	}
 
 	var enforce []enforcement
-	err = s.Store.Update(func(d *store.Data) error {
+	err = s.Store.UpdateIf(func(d *store.Data) (bool, error) {
+		before := essentials(d)
 		d.State.XUIMode, d.State.XUIVersion = mode, version
 		s.syncInbounds(d, inbounds)
 		// An empty client list may be a glitch in 3X-UI: only trust it twice in a row.
@@ -153,15 +167,17 @@ func (s *Service) sync() error {
 			}
 			if autoAccept {
 				s.accept(d, nil, c, rec, true)
-			} else if c.Issue == "" || fmt.Sprint(c.Remote) != fmt.Sprint(rec.Raw) {
+			} else if snap := snapshot(rec); c.Issue == "" || fmt.Sprint(c.Remote) != fmt.Sprint(snap) {
 				first := c.Issue == ""
-				c.Issue, c.Remote = "changed", snapshot(rec)
+				c.Issue, c.Remote = "changed", snap
 				if first {
 					s.logEvent(d, nil, "customer_waiting", fmt.Sprintf("customer **%s** was changed in 3X-UI and waits for the admin", c.Email), customerLink(c.ID), c.OwnerID, c.ID)
 				}
 			}
 		}
-		return nil
+		// Usage and online status alone are written within a minute (Flush);
+		// anything else that changed is written now.
+		return essentials(d) != before, nil
 	})
 	if err != nil {
 		return err
@@ -170,8 +186,40 @@ func (s *Service) sync() error {
 	return nil
 }
 
+// essentials sums up what a sync can change apart from usage and online
+// status, to decide whether the data file must be written right away.
+func essentials(d *store.Data) string {
+	issues, forced, pending := 0, 0, 0
+	for _, c := range d.Customers {
+		if c.Issue != "" {
+			issues++
+		}
+		if c.ForcedOff {
+			forced++
+		}
+		if c.Pending != nil {
+			pending++
+		}
+	}
+	ib := ""
+	for _, i := range d.Inbounds {
+		ib += fmt.Sprintf("%d|%s|%s|%d|%t|%s|%s;", i.ID, i.Name, i.Protocol, i.Port, i.Enabled, i.Network, i.Path)
+	}
+	st := d.State
+	return fmt.Sprintf("%d/%d/%d/%d/%d/%s/%s/%t/%t/%d/%t/%s", len(d.Events), len(d.Customers), issues, forced, pending,
+		st.XUIMode, st.XUIVersion, st.ClientsEmpty, st.InboundsEmpty, st.MissingHold, st.AllowMissing, ib)
+}
+
+// snapshot is the 3X-UI copy of a customer waiting for the admin: only the
+// values Relay compares, so live counters (traffic, update times) don't make
+// it look changed on every sync.
 func snapshot(rec *xui.Record) map[string]any {
-	m := store.Clone(rec.Raw)
+	m := map[string]any{"email": rec.Email}
+	for _, f := range acceptFields {
+		if v, ok := rec.Raw[f]; ok {
+			m[f] = v
+		}
+	}
 	ids := make([]any, 0, len(rec.InboundIDs))
 	for _, id := range rec.InboundIDs {
 		ids = append(ids, float64(id))
@@ -179,7 +227,7 @@ func snapshot(rec *xui.Record) map[string]any {
 	m["inboundIds"] = ids
 	m["uuid"] = rec.UUID
 	m["expiryTime"] = rec.Expiry
-	return m
+	return store.Clone(m)
 }
 
 // syncPending finishes or drops an unfinished change (call inside Update).
@@ -375,7 +423,7 @@ func (s *Service) accept(d *store.Data, actor *store.User, c *store.Customer, re
 	} else {
 		c.Undo = nil
 	}
-	c.Client, c.Inbound, c.Limit = client, sortedUnique(ids), limit
+	c.Client, c.Inbound, c.Limit = xui.CleanClient(client), sortedUnique(ids), limit
 	c.Paid = min64(c.Paid, limit) // data taken away in 3X-UI is not returned later either
 	c.Expiry = rec.Expiry
 	c.Issue, c.Remote = "", nil

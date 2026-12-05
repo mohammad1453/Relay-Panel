@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"html/template"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -20,6 +19,7 @@ import (
 
 	"relay/core"
 	"relay/store"
+	"relay/xui"
 )
 
 //go:embed templates/*.html static/*
@@ -61,8 +61,7 @@ func New(svc *core.Service, bot Bot, base string, secure bool) (*Server, error) 
 // Handler returns the HTTP handler for the whole panel.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	static, _ := fs.Sub(assets, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", cacheStatic(http.FileServer(http.FS(static)))))
+	mux.Handle("GET /static/", staticFiles())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"status":"ok"}`)) })
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.login)
@@ -119,7 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /account/telegram/unlink", s.auth(s.telegramUnlink))
 	mux.HandleFunc("POST /account/telegram/prefs", s.auth(s.telegramPrefs))
 
-	var h http.Handler = s.protect(mux)
+	var h http.Handler = s.protect(compress(mux))
 	if s.base != "" {
 		inner := h
 		h = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -138,13 +137,6 @@ func (s *Server) Handler() http.Handler {
 		})
 	}
 	return h
-}
-
-func cacheStatic(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		h.ServeHTTP(w, r)
-	})
 }
 
 // ----- Request context ---------------------------------------------------------------
@@ -307,6 +299,7 @@ func (s *Server) backPath(r *http.Request, fallback string) string {
 	q := ref.Query()
 	q.Del("msg")
 	q.Del("err")
+	q.Del("why")
 	if len(q) > 0 {
 		p += "?" + q.Encode()
 	}
@@ -325,7 +318,15 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
 	}
 	if r.Method == http.MethodPost {
-		s.redirectBack(w, r, "", code)
+		target := s.backPath(r, "/")
+		if why := xui.Message(err); why != "" {
+			sep := "?"
+			if strings.Contains(target, "?") {
+				sep = "&"
+			}
+			target += sep + "why=" + url.QueryEscape(why)
+		}
+		s.redirect(w, r, target, "", code)
 		return
 	}
 	s.errorPage(w, r, status, code)

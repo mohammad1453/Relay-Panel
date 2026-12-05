@@ -1,12 +1,14 @@
 package core
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"relay/internal/fakexui"
 	"relay/store"
+	"relay/xui"
 )
 
 type env struct {
@@ -287,11 +289,12 @@ func TestLostCreateIsCancelledAfterSyncs(t *testing.T) {
 	}
 }
 
-func TestTimedOutCreateIsConfirmedBySync(t *testing.T) {
+// The answer to a create is lost but 3X-UI applied it: reading back confirms it.
+func TestTimedOutCreateIsConfirmed(t *testing.T) {
 	e := setup(t)
 	e.panel.Mode = "timeout"
 	id, result, _ := e.s.CreateCustomer(e.reseller, CustomerForm{Email: "slow", Volume: "10", Enable: true, Expiry: (e.now.Unix() + 86400) * 1000, Inbounds: []int{1}})
-	if result != Waiting {
+	if result != Done {
 		t.Fatal(result)
 	}
 	e.panel.Mode = ""
@@ -431,5 +434,88 @@ func TestManyMissingCustomersAreKeptUntilConfirmed(t *testing.T) {
 	}
 	if e.customer(ids[0]) != nil {
 		t.Fatal("not removed after the admin confirmed")
+	}
+}
+
+// Real 3X-UI lists allowedIPs as text but wants a list when a client is
+// changed. Relay used to send the text back, and 3X-UI refused every edit
+// of a customer after its first sync.
+func TestEditAfterSyncReachesXUI(t *testing.T) {
+	e := setup(t)
+	id := e.create("ali", "10")
+	e.sync()
+	e.sync()
+	c := e.customer(id)
+	form := CustomerForm{Volume: "20", Enable: true, Comment: "paid", Expiry: store.Int(c.Client, "expiryTime"), Inbounds: []int{1}}
+	if r, err := e.s.UpdateCustomer(e.reseller, id, form); err != nil || r != Done {
+		t.Fatalf("edit after sync: %v %s", err, r)
+	}
+	if got := e.panel.Client("ali"); got["comment"] != "paid" || got["totalGB"] != float64(gb(20)) {
+		t.Fatalf("3X-UI has %v", got)
+	}
+	if _, err := e.s.SetEnabled(e.reseller, id, false); err != nil {
+		t.Fatal(err)
+	}
+	if e.panel.Client("ali")["enable"] != false {
+		t.Fatal("turn off did not reach 3X-UI")
+	}
+	// A 3X-UI change accepted automatically, then undone, also reaches 3X-UI.
+	e.panel.Edit("ali", map[string]any{"comment": "changed in panel"})
+	e.sync()
+	if err := e.s.UndoRemote(e.admin, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 3X-UI refuses a change: the person sees 3X-UI's reason at once and nothing is charged.
+func TestRefusedChangeShowsReasonAndChargesNothing(t *testing.T) {
+	e := setup(t)
+	id := e.create("ali", "10")
+	c := e.customer(id)
+	e.panel.Refuse = "client subId contains an invalid character"
+	_, err := e.s.UpdateCustomer(e.reseller, id, CustomerForm{Volume: "30", Enable: true, Expiry: store.Int(c.Client, "expiryTime"), Inbounds: []int{1}})
+	if Code(err) != "remote_rejected" || xui.Message(err) != "client subId contains an invalid character" {
+		t.Fatalf("got %v", err)
+	}
+	if p := e.plan(); p.Sold != gb(10) || p.Held != 0 {
+		t.Fatalf("plan %+v", p)
+	}
+	if e.customer(id).Pending != nil {
+		t.Fatal("still pending")
+	}
+}
+
+// Changed in 3X-UI just before an edit: Relay takes the 3X-UI values and asks to save again.
+func TestEditRightAfterChangeInXUI(t *testing.T) {
+	e := setup(t)
+	id := e.create("ali", "10")
+	c := e.customer(id)
+	e.panel.Edit("ali", map[string]any{"comment": "from panel"})
+	_, err := e.s.UpdateCustomer(e.reseller, id, CustomerForm{Volume: "10", Enable: true, Expiry: store.Int(c.Client, "expiryTime"), Inbounds: []int{1}})
+	if Code(err) != "remote_changed_taken" {
+		t.Fatalf("got %v", err)
+	}
+	if store.Str(e.customer(id).Client, "comment") != "from panel" {
+		t.Fatal("3X-UI values not taken")
+	}
+	c = e.customer(id)
+	if r, err := e.s.UpdateCustomer(e.reseller, id, CustomerForm{Volume: "12", Enable: true, Comment: "from panel", Expiry: store.Int(c.Client, "expiryTime"), Inbounds: []int{1}}); err != nil || r != Done {
+		t.Fatalf("second save: %v %s", err, r)
+	}
+}
+
+// In "Ask me first" mode a waiting customer must not look changed again on
+// every sync just because its traffic grows (the bot would alert every minute).
+func TestWaitingCustomerStaysStableWhileTrafficGrows(t *testing.T) {
+	e := setup(t)
+	e.s.Store.Update(func(d *store.Data) error { d.Settings.RemoteChanges = "ask"; return nil })
+	id := e.create("ali", "10")
+	e.panel.Edit("ali", map[string]any{"comment": "edited"})
+	e.sync()
+	first := fmt.Sprint(e.customer(id).Remote)
+	e.panel.SetUsage("ali", gb(2))
+	e.sync()
+	if got := fmt.Sprint(e.customer(id).Remote); got != first {
+		t.Fatalf("snapshot changed with traffic:\n%s\n%s", first, got)
 	}
 }

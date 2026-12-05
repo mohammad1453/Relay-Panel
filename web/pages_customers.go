@@ -9,6 +9,7 @@ import (
 
 	"relay/core"
 	"relay/store"
+	"relay/xui"
 )
 
 const pageSize = 25
@@ -182,10 +183,14 @@ type formValues struct {
 	Inbounds                                                      []int
 }
 
-func (s *Server) customerFormPage(w http.ResponseWriter, r *http.Request, status int, cid int64, v *formValues, errKey string) {
+func (s *Server) customerFormPage(w http.ResponseWriter, r *http.Request, status int, cid int64, v *formValues, err error) {
 	u := userOf(r)
 	now := time.Now().Unix()
-	data := map[string]any{"PageError": errKey, "Field": fieldOf(errKey)}
+	errKey := ""
+	if err != nil {
+		errKey = core.Code(err)
+	}
+	data := map[string]any{"PageError": errKey, "Field": fieldOf(errKey), "Why": xui.Message(err)}
 	ok := true
 	s.st.Read(func(d *store.Data) {
 		owner := d.User(u.ID)
@@ -301,7 +306,7 @@ func readCustomerForm(r *http.Request) (*formValues, core.CustomerForm, error) {
 }
 
 func (s *Server) customerNew(w http.ResponseWriter, r *http.Request) {
-	s.customerFormPage(w, r, http.StatusOK, 0, nil, "")
+	s.customerFormPage(w, r, http.StatusOK, 0, nil, nil)
 }
 
 func (s *Server) customerCreate(w http.ResponseWriter, r *http.Request) {
@@ -319,11 +324,11 @@ func (s *Server) customerCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.customerFormPage(w, r, http.StatusBadRequest, 0, v, core.Code(err))
+	s.customerFormPage(w, r, http.StatusBadRequest, 0, v, err)
 }
 
 func (s *Server) customerEdit(w http.ResponseWriter, r *http.Request) {
-	s.customerFormPage(w, r, http.StatusOK, pathID(r), nil, "")
+	s.customerFormPage(w, r, http.StatusOK, pathID(r), nil, nil)
 }
 
 func (s *Server) customerUpdate(w http.ResponseWriter, r *http.Request) {
@@ -358,7 +363,10 @@ func (s *Server) customerUpdate(w http.ResponseWriter, r *http.Request) {
 		s.redirect(w, r, "/customers/"+strconv.FormatInt(id, 10), "", code)
 		return
 	}
-	s.customerFormPage(w, r, http.StatusBadRequest, id, v, code)
+	if code == "remote_changed_taken" {
+		v = nil // show the values Relay just took from 3X-UI
+	}
+	s.customerFormPage(w, r, http.StatusBadRequest, id, v, err)
 }
 
 // ----- Actions ----------------------------------------------------------------------------------

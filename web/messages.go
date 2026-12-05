@@ -62,6 +62,7 @@ var messages = map[string]string{
 	"reconcile_required":      "This customer is still being updated in 3X-UI. Wait a minute and try again.",
 	"remote_missing":          "This customer no longer exists in 3X-UI.",
 	"remote_changed":          "This customer was changed directly in 3X-UI. The admin needs to review it first.",
+	"remote_changed_taken":    "This customer was just changed directly in 3X-UI, so Relay took those values first. Check the form and save again.",
 	"remote_identity":         "This customer was replaced in 3X-UI. The admin needs to review it first.",
 	"suspension_pending":      "This reseller is suspended (or being turned back on). Try again in a minute.",
 	"undo_unavailable":        "There is nothing to undo for this customer any more.",

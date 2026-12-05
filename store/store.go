@@ -21,11 +21,20 @@ const (
 )
 
 // Store is the data file plus the copy in memory.
+//
+// Pages only take the read lock, which is held for microseconds: the file is
+// encoded under the write lock, but written to disk after it is released.
 type Store struct {
 	mu    sync.RWMutex
 	path  string
 	data  *Data
-	saved []byte // the last file contents written, used to undo a failed change
+	saved []byte // the newest encoded contents
+	base  []byte // what a failed change goes back to: saved, plus changes not written yet
+	dirty bool   // changed by UpdateLater and not written yet
+	gen   int64  // counts encodings, so an older one never overwrites a newer one
+
+	writeMu sync.Mutex // one disk write at a time
+	written int64      // the generation on disk
 }
 
 // Open loads the data file, or starts empty data when the file does not exist.
@@ -43,7 +52,7 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	s.data, s.saved = d, raw
+	s.data, s.saved, s.base = d, raw, raw
 	return s, nil
 }
 
@@ -107,37 +116,123 @@ func (s *Store) Read(fn func(d *Data)) {
 // If fn returns an error, every change fn made is thrown away.
 func (s *Store) Update(fn func(d *Data) error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.keepWaiting()
 	if err := fn(s.data); err != nil {
 		s.rollback()
+		s.mu.Unlock()
 		return err
 	}
-	return s.save()
+	raw, gen, changed, err := s.encode()
+	s.mu.Unlock()
+	if err != nil || !changed {
+		return err
+	}
+	return s.write(raw, gen)
+}
+
+// UpdateIf is Update where fn decides whether the change must be written now
+// (persist) or can wait for the next write, like UpdateLater.
+func (s *Store) UpdateIf(fn func(d *Data) (persist bool, err error)) error {
+	s.mu.Lock()
+	s.keepWaiting()
+	persist, err := fn(s.data)
+	if err != nil {
+		s.rollback()
+		s.mu.Unlock()
+		return err
+	}
+	if !persist {
+		s.dirty = true
+		s.mu.Unlock()
+		return nil
+	}
+	raw, gen, changed, err := s.encode()
+	s.mu.Unlock()
+	if err != nil || !changed {
+		return err
+	}
+	return s.write(raw, gen)
+}
+
+// UpdateLater is Update for small bookkeeping (usage, online status) that may
+// wait: it is written with the next Update, or by Flush within a minute.
+// Only use it for values that are read again from 3X-UI anyway: a failed
+// Update before the next write throws these changes away.
+func (s *Store) UpdateLater(fn func(d *Data)) {
+	s.mu.Lock()
+	fn(s.data)
+	s.dirty = true
+	s.mu.Unlock()
+}
+
+// Flush writes changes made with UpdateLater. Call it every minute and before stopping.
+func (s *Store) Flush() error {
+	s.mu.Lock()
+	if !s.dirty {
+		s.mu.Unlock()
+		return nil
+	}
+	raw, gen, changed, err := s.encode()
+	s.mu.Unlock()
+	if err != nil || !changed {
+		return err
+	}
+	return s.write(raw, gen)
+}
+
+// keepWaiting makes sure changes not written yet survive a rollback: the
+// copy a failed change goes back to must include them (call with the lock held).
+func (s *Store) keepWaiting() {
+	if !s.dirty {
+		return
+	}
+	if raw, err := json.Marshal(s.data); err == nil {
+		s.base = raw // still dirty: the next encode writes it
+	}
 }
 
 func (s *Store) rollback() {
-	if s.saved == nil {
+	if s.base == nil {
 		s.data = New()
 		return
 	}
-	if d, err := Decode(s.saved); err == nil {
+	if d, err := Decode(s.base); err == nil {
 		s.data = d
 	}
 }
 
-func (s *Store) save() error {
-	d := s.data
-	trim(d)
-	raw, err := json.MarshalIndent(d, "", " ")
+// encode turns the data into file contents (call with the write lock held).
+func (s *Store) encode() (raw []byte, gen int64, changed bool, err error) {
+	trim(s.data)
+	raw, err = json.Marshal(s.data)
 	if err != nil {
 		s.rollback()
-		return err
+		return nil, 0, false, err
 	}
-	if err := WriteFile(s.path, raw, 0o600); err != nil {
-		s.rollback()
-		return err
+	s.dirty = false
+	s.base = raw
+	if bytes.Equal(raw, s.saved) {
+		return nil, 0, false, nil // nothing changed: no disk write
 	}
 	s.saved = raw
+	s.gen++
+	return raw, s.gen, true, nil
+}
+
+// write puts encoded contents on disk, unless newer contents are already there.
+func (s *Store) write(raw []byte, gen int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if gen <= s.written {
+		return nil
+	}
+	if err := WriteFile(s.path, raw, 0o600); err != nil {
+		s.mu.Lock()
+		s.dirty, s.saved = true, nil // not on disk: the next flush writes it again
+		s.mu.Unlock()
+		return err
+	}
+	s.written = gen
 	return nil
 }
 
@@ -145,19 +240,23 @@ func (s *Store) save() error {
 func (s *Store) Snapshot() []byte {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.saved != nil {
-		return append([]byte(nil), s.saved...)
+	if s.saved != nil && !s.dirty {
+		return s.saved // never changed in place: a new slice is made for every change
 	}
-	raw, _ := json.MarshalIndent(s.data, "", " ")
+	raw, _ := json.Marshal(s.data)
 	return raw
 }
 
 // Replace swaps in other data (used by tests and restore) and saves it.
 func (s *Store) Replace(d *Data) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.data = d
-	return s.save()
+	raw, gen, changed, err := s.encode()
+	s.mu.Unlock()
+	if err != nil || !changed {
+		return err
+	}
+	return s.write(raw, gen)
 }
 
 func trim(d *Data) {

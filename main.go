@@ -49,7 +49,7 @@ func main() {
 	switch cmd {
 	case "install":
 		fs := flag.NewFlagSet("install", flag.ExitOnError)
-		restore := fs.String("restore", "", "a Relay backup, or old Relay data (app.db or relay-*.tar.gz)")
+		restore := fs.String("restore", "", "a Relay backup (.json or .json.gz)")
 		fs.Parse(args)
 		err = ops.Install(*restore)
 	case "serve":
@@ -97,8 +97,7 @@ func main() {
 		fmt.Print(`Relay ` + version + ` — reseller panel for 3X-UI
 
   relay install                   set up Relay on this server (run it again to update)
-  relay install --restore FILE    set up Relay with data from a backup, or from the old Relay
-                                  (its app.db or a relay-*.tar.gz made by its backup.sh)
+  relay install --restore FILE    set up Relay with the data of a backup (.json or .json.gz)
   relay status                    is it running, where to open it
   relay update                    download and install the newest version
   relay backup [FILE]             save all data to one file (to keep, or to move servers)
@@ -163,8 +162,10 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	}
 
 	stop := make(chan struct{})
-	go worker(svc, tg, dataPath, stop)
+	go syncLoop(svc, stop)
+	go chores(svc, tg, dataPath, stop)
 	go tg.Run(stop)
+	defer st.Flush() // usage and online status not written yet
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -189,28 +190,36 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	return srv.Shutdown(shutdown)
 }
 
-// worker syncs with 3X-UI every 30 seconds (slower while 3X-UI is down) and
-// makes the daily backups.
-func worker(svc *core.Service, tg *bot.Bot, dataPath string, stop <-chan struct{}) {
+// syncLoop syncs with 3X-UI every 30 seconds, slower while 3X-UI is down.
+func syncLoop(svc *core.Service, stop <-chan struct{}) {
 	failures := 0
-	next := time.Now()
-	tick := time.NewTicker(10 * time.Second)
+	for {
+		delay := 30 * time.Second
+		if err := svc.Sync(); err != nil {
+			failures++
+			if failures == 1 || failures%20 == 0 {
+				log.Printf("sync with 3X-UI failed: %s", core.Code(err))
+			}
+			delay = min(30*time.Second<<min(failures, 4), 5*time.Minute) // up to 5 minutes while 3X-UI is down
+		} else {
+			failures = 0
+		}
+		select {
+		case <-stop:
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+
+// chores writes waiting changes to disk and makes the daily backups. It runs
+// apart from the sync, so a slow Telegram upload never delays a sync.
+func chores(svc *core.Service, tg *bot.Bot, dataPath string, stop <-chan struct{}) {
+	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
 	for {
-		if time.Now().After(next) {
-			if err := svc.Sync(); err != nil {
-				failures++
-				if failures == 1 || failures%20 == 0 {
-					log.Printf("sync with 3X-UI failed: %s", core.Code(err))
-				}
-			} else {
-				failures = 0
-			}
-			delay := 30 * time.Second << min(failures, 4) // 30 s, then up to 8 minutes while 3X-UI is down
-			if failures == 0 {
-				delay = 30 * time.Second
-			}
-			next = time.Now().Add(min(delay, 5*time.Minute))
+		if err := svc.Store.Flush(); err != nil {
+			log.Printf("saving data failed: %v", err)
 		}
 		localBackup(svc.Store, filepath.Join(filepath.Dir(dataPath), "backups"))
 		tg.DailyBackup(time.Now())

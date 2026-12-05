@@ -2,7 +2,6 @@ package ops
 
 import (
 	"bytes"
-	"compress/gzip"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -23,7 +22,6 @@ import (
 	"time"
 
 	"relay/core"
-	"relay/legacy"
 	"relay/store"
 	"relay/xui"
 )
@@ -435,25 +433,17 @@ func explain(err error) string {
 	return err.Error()
 }
 
-// loadAny reads a Relay backup (this version) or old Relay 1.x data.
+// loadAny reads a Relay backup (this version: .json or .json.gz).
 func loadAny(path string) (*store.Data, error) {
-	if legacy.Is(path) {
-		step("Importing data from the old Relay (1.x)…")
-		return legacy.Import(path)
-	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	if bytes.HasPrefix(raw, []byte("SQLite format 3")) || strings.HasSuffix(path, ".tar.gz") || strings.HasSuffix(path, ".tgz") {
+		return nil, errors.New("this is data of the old Relay (1.x). Import it once with Relay 2.0.0, then update:\n" +
+			"  RELAY_VERSION=v2.0.0 bash <(curl -Ls https://raw.githubusercontent.com/" + Repo + "/main/install-online.sh) --restore " + path)
+	}
 	return store.Decode(raw)
-}
-
-func gzipped(raw []byte) []byte {
-	var buf bytes.Buffer
-	w := gzip.NewWriter(&buf)
-	w.Write(raw)
-	w.Close()
-	return buf.Bytes()
 }
 
 func sha256File(path string) string {

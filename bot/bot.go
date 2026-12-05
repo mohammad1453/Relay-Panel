@@ -360,6 +360,21 @@ func (b *Bot) reply(chat int64, text string, buttons [][]Button) {
 // notify sends a message once (per key) to everyone who wants this kind of news.
 // to is "admin", "reseller:<id>" style: role admin, or one user ID.
 func (b *Bot) notify(key, pref string, admin bool, userID int64, text string, buttons [][]Button) {
+	// Look first without the write lock: most calls find the message already sent.
+	pending := false
+	b.st.Read(func(d *store.Data) {
+		for _, u := range d.Users {
+			if u.Suspended || u.Telegram == nil || !Wants(u, pref) || !(admin && u.IsAdmin() || userID != 0 && u.ID == userID) {
+				continue
+			}
+			if _, sent := d.Notified[fmt.Sprintf("%s:%d", key, u.Telegram.ChatID)]; !sent {
+				pending = true
+			}
+		}
+	})
+	if !pending {
+		return
+	}
 	var chats []int64
 	b.st.Update(func(d *store.Data) error {
 		for _, u := range d.Users {

@@ -32,8 +32,14 @@ sudo bash /opt/3xui-reseller/backup.sh
 
 ۳. روی سرور جدید:
 
+واردکردن اطلاعات نسخه‌ی قدیمی فقط در نسخه‌ی 2.0.0 وجود دارد. یک بار با آن نصب کنید و بعد به‌روزرسانی کنید:
+
 ```bash
-./relay install --restore relay-....tar.gz
+RELAY_VERSION=v2.0.0 bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh) --restore /root/relay-....tar.gz
+```
+
+```bash
+relay update
 ```
 
 نماینده‌ها، پلن‌ها، مشتری‌ها، درخواست‌ها، اتصال‌های تلگرام و رمزهای عبور منتقل می‌شوند. آدرس 3X-UI را نصب‌کننده دوباره می‌پرسد.
@@ -41,7 +47,7 @@ sudo bash /opt/3xui-reseller/backup.sh
 ۴. بعد از اینکه مطمئن شدید همه‌چیز درست است، نسخه‌ی قدیمی را از سرور قدیمی کامل پاک کنید:
 
 ```bash
-./relay uninstall-old
+bash <(curl -Ls https://raw.githubusercontent.com/mohammad1453/Relay-Panel/main/install-online.sh) uninstall-old
 ```
 
 اگر Relay ببیند بیشتر مشتری‌ها در 3X-UI نیستند (معمولا یعنی به 3X-UI اشتباهی وصل است)، آن‌ها را پاک نمی‌کند و از شما می‌پرسد.

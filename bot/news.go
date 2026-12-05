@@ -21,6 +21,13 @@ func (b *Bot) scan() {
 
 // scanEvents tells people about new activity lines.
 func (b *Bot) scanEvents() {
+	news := false
+	b.st.Read(func(d *store.Data) {
+		news = d.State.EventCursor == 0 || len(d.Events) > 0 && d.Events[len(d.Events)-1].ID > d.State.EventCursor
+	})
+	if !news {
+		return
+	}
 	var list []store.Event
 	b.st.Update(func(d *store.Data) error {
 		cursor := d.State.EventCursor
@@ -224,21 +231,30 @@ func (b *Bot) scanSync() {
 	var failing bool
 	var since int64
 	var code string
-	b.st.Update(func(d *store.Data) error {
-		st := &d.State
-		failing = st.SyncError != "" && st.SyncErrorAt >= st.SyncOK
-		code = st.SyncError
-		switch {
-		case failing && st.OutageSince == 0:
-			st.OutageSince = time.Now().Unix()
-		case !failing && st.OutageSince != 0:
-			since = st.OutageSince
-			st.OutageSince = 0
-			return nil
-		}
-		since = st.OutageSince
-		return nil
+	change := false
+	b.st.Read(func(d *store.Data) {
+		st := d.State
+		f := st.SyncError != "" && st.SyncErrorAt >= st.SyncOK
+		change = f != (st.OutageSince != 0)
+		failing, since, code = f, st.OutageSince, st.SyncError
 	})
+	if change {
+		b.st.Update(func(d *store.Data) error {
+			st := &d.State
+			failing = st.SyncError != "" && st.SyncErrorAt >= st.SyncOK
+			code = st.SyncError
+			switch {
+			case failing && st.OutageSince == 0:
+				st.OutageSince = time.Now().Unix()
+			case !failing && st.OutageSince != 0:
+				since = st.OutageSince
+				st.OutageSince = 0
+				return nil
+			}
+			since = st.OutageSince
+			return nil
+		})
+	}
 	var missing int
 	b.st.Read(func(d *store.Data) { missing = d.State.MissingHold })
 	if missing > 0 {

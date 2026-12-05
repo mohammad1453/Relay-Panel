@@ -6,9 +6,9 @@
 <meta name="color-scheme" content="light dark">
 <title>{{.Title}} · Relay</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="{{u "/static/app.css"}}">
-<script src="{{u "/static/theme.js"}}"></script>
-<script src="{{u "/static/app.js"}}" defer></script>
+<link rel="stylesheet" href="{{u "/static/app.css"}}?v={{.Version}}">
+<script src="{{u "/static/theme.js"}}?v={{.Version}}"></script>
+<script src="{{u "/static/app.js"}}?v={{.Version}}" defer></script>
 </head>
 <body>
 {{if .User}}

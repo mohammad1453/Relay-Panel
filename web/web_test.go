@@ -251,3 +251,48 @@ func TestEveryPageRenders(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// A slow 3X-UI must not slow down pages: Relay used to hold a lock while
+// waiting for 3X-UI, and every page that needed it waited too.
+func TestPagesStayFastWhileXUIIsSlow(t *testing.T) {
+	s := newSite(t)
+	b := s.browser()
+	b.login("seller")
+	s.panel.SetDelay(3 * time.Second)
+	go s.svc.Sync() // a background sync now waits 3 s for each 3X-UI answer
+	time.Sleep(100 * time.Millisecond)
+	for _, p := range []string{"/", "/customers", "/customers/new", "/activity"} {
+		start := time.Now()
+		if code, _ := b.get(p); code != 200 {
+			t.Fatalf("%s: %d", p, code)
+		}
+		if took := time.Since(start); took > time.Second {
+			t.Fatalf("%s took %v while 3X-UI was slow", p, took)
+		}
+	}
+	s.panel.SetDelay(0)
+}
+
+func TestCompressedPagesAndCachedFiles(t *testing.T) {
+	s := newSite(t)
+	req, _ := http.NewRequest("GET", s.srv.URL+"/secret/login", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatal("page not compressed")
+	}
+	req, _ = http.NewRequest("GET", s.srv.URL+"/secret/static/app.css?v=1", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err = http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.Header.Get("Content-Encoding") != "gzip" || !strings.Contains(resp.Header.Get("Cache-Control"), "immutable") {
+		t.Fatalf("css headers: %v", resp.Header)
+	}
+}

@@ -12,7 +12,38 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 )
+
+// checkClient rejects a client payload the way 3X-UI 3.12 does when a field
+// has the wrong type (it decodes the body into a typed struct).
+func checkClient(c map[string]any) string {
+	for k, v := range c {
+		switch k {
+		case "allowedIPs", "clientHostRuleIds", "wireguardDevices":
+			if _, ok := v.([]any); !ok {
+				return "json: cannot unmarshal " + fmt.Sprintf("%T", v) + " into Go struct field Client." + k
+			}
+		case "reverse":
+			if _, ok := v.(map[string]any); !ok {
+				return "json: cannot unmarshal into Go struct field Client.reverse"
+			}
+		case "limitIp", "totalGB", "expiryTime", "tgId", "reset", "resetDay", "resetWeekday", "resetMax", "trafficResetDay", "wgDeviceLimit", "limitHwid":
+			if _, ok := v.(float64); !ok {
+				return "json: cannot unmarshal into Go struct field Client." + k
+			}
+		case "enable":
+			if _, ok := v.(bool); !ok {
+				return "json: cannot unmarshal into Go struct field Client.enable"
+			}
+		case "id", "email", "subId", "comment", "group", "password", "auth", "flow", "security":
+			if _, ok := v.(string); !ok {
+				return "json: cannot unmarshal into Go struct field Client." + k
+			}
+		}
+	}
+	return ""
+}
 
 // Panel is a fake 3X-UI. Change Mode to make it misbehave:
 // "unavailable" (no answer), "drop" (writes lost before they apply),
@@ -23,6 +54,8 @@ type Panel struct {
 	Inbounds []map[string]any
 	Online   []string
 	Mode     string
+	Refuse   string        // when set, every change is refused with this message
+	Delay    time.Duration // when set, every answer takes this long (a slow panel)
 	Calls    []string
 	count    int
 }
@@ -37,6 +70,13 @@ func New() *Panel {
 			"streamSettings": map[string]any{"network": "ws", "wsSettings": map[string]any{"path": fmt.Sprintf("/p%d", id)}}})
 	}
 	return p
+}
+
+// SetDelay makes every answer take d (a slow or overloaded panel).
+func (p *Panel) SetDelay(d time.Duration) {
+	p.mu.Lock()
+	p.Delay = d
+	p.mu.Unlock()
 }
 
 // SetUsage sets a client's traffic.
@@ -91,8 +131,17 @@ func reply(obj any, ok bool) *http.Response {
 
 var errNetwork = errors.New("fake network error")
 
+func replyMsg(msg string) *http.Response {
+	raw, _ := json.Marshal(map[string]any{"success": false, "msg": msg, "obj": nil})
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(raw)), Header: http.Header{"Content-Type": {"application/json"}}}
+}
+
 // RoundTrip answers one request like 3X-UI would.
 func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.mu.Lock()
+	delay := p.Delay
+	p.mu.Unlock()
+	time.Sleep(delay)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	_, path, _ := strings.Cut(r.URL.Path, "/panel/api/")
@@ -129,6 +178,9 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 	if p.Mode == "drop" {
 		return nil, errNetwork
 	}
+	if p.Refuse != "" {
+		return replyMsg(p.Refuse), nil
+	}
 	var body map[string]any
 	if r.Body != nil {
 		raw, _ := io.ReadAll(r.Body)
@@ -137,6 +189,9 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch {
 	case path == "clients/add":
 		client := body["client"].(map[string]any)
+		if msg := checkClient(client); msg != "" {
+			return replyMsg(msg), nil
+		}
 		email := client["email"].(string)
 		if p.Clients[email] != nil {
 			return reply(nil, false), nil
@@ -150,6 +205,15 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		rec["inboundIds"] = body["inboundIds"]
 		rec["traffic"] = map[string]any{"up": float64(0), "down": float64(0), "total": client["totalGB"]}
+		// Fields the real client list has, with the list's own types.
+		for k, v := range map[string]any{"allowedIPs": "", "reverse": "", "forwardedPorts": "", "keepAlive": float64(0), "limitIp": float64(0), "tgId": float64(0), "wireguardDevices": nil} {
+			if _, ok := rec[k]; !ok || k == "allowedIPs" || k == "reverse" {
+				rec[k] = v
+			}
+		}
+		if rec["group"] == nil {
+			rec["group"] = ""
+		}
 		p.Clients[email] = rec
 	case strings.HasPrefix(path, "clients/update/"):
 		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/update/"))
@@ -157,7 +221,15 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 		if rec == nil {
 			return reply(nil, false), nil
 		}
+		if msg := checkClient(body); msg != "" {
+			return replyMsg(msg), nil
+		}
 		for k, v := range body {
+			if k == "allowedIPs" {
+				raw, _ := json.Marshal(v)
+				rec[k] = string(raw) // the list stores it as text
+				continue
+			}
 			if k == "id" {
 				rec["uuid"] = v
 				continue

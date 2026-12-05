@@ -87,6 +87,17 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	if code, ok := p.D["PageError"].(string); ok && code != "" {
 		p.Err = translate(code)
 	}
+	// What 3X-UI itself said when it refused a change.
+	why, _ := p.D["Why"].(string)
+	if why == "" {
+		why = r.URL.Query().Get("why")
+	}
+	if why != "" && p.Err != "" {
+		if len(why) > 300 {
+			why = why[:300]
+		}
+		p.Err += " 3X-UI said: “" + why + "”"
+	}
 	if p.User != nil {
 		s.st.Read(func(d *store.Data) {
 			p.Sync = SyncInfo{Missing: d.State.MissingHold, OK: d.State.SyncOK, Failing: d.State.SyncError != "" && d.State.SyncErrorAt >= d.State.SyncOK, Code: d.State.SyncError}
