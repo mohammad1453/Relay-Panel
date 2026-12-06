@@ -40,6 +40,8 @@ type CustomerRow struct {
 	Created    int64
 	Paid       int64
 	ForcedOff  bool
+	RefundGB   int64 // what deleting it now would give back to the plan
+	LastSeen   int64 // last connected, unix seconds (0: not known)
 }
 
 // rowOf builds the view of one customer (call inside Store.Read).
@@ -60,6 +62,7 @@ func rowOf(d *store.Data, live *core.Live, c *store.Customer, now int64) Custome
 		r.Group = store.Str(rec.Raw, "group")
 		r.InboundIDs = sortedInts(rec.InboundIDs)
 		r.Online = live.Online(c.Email)
+		r.LastSeen = live.LastSeen(c.Email) / 1000
 		for _, id := range r.InboundIDs {
 			r.Inbounds = append(r.Inbounds, live.InboundName(id))
 		}
@@ -70,6 +73,9 @@ func rowOf(d *store.Data, live *core.Live, c *store.Customer, now int64) Custome
 	}
 	r.SubLink = core.SubscriptionLink(d.Settings.SubURL, r.SubID)
 	r.State, r.Tone = customerState(r, now)
+	if !r.AdminOwned && r.Known && !(r.Expiry > 0 && r.Expiry <= now*1000) {
+		r.RefundGB = core.Refund(r.Limit, 0, r.Used, r.Paid)
+	}
 	return r
 }
 
@@ -313,7 +319,7 @@ func eventStyle(e activity.Entry) (icon, tone string) {
 	switch e.Kind {
 	case "customer_create":
 		return "plus", "success"
-	case "customer_edit", "customer_toggle":
+	case "customer_edit", "customer_toggle", "customer_reset":
 		return "edit", "info"
 	case "customer_delete", "xui_delete", "reseller_delete":
 		return "trash", "danger"

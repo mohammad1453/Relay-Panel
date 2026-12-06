@@ -215,9 +215,33 @@ func ExpiryText(ms int64) string {
 	case ms == 0:
 		return "Never"
 	case ms < 0:
-		return fmt.Sprintf("%d days from first use", -ms/86400000)
+		return DurationText(-ms/1000) + " from first use"
 	}
 	return time.UnixMilli(ms).Format("2006-01-02 15:04")
+}
+
+// DurationText says how long sec is in days and hours: "30 days", "3 hours",
+// "1 day 6 hours".
+func DurationText(sec int64) string {
+	days, hours := sec/86400, (sec%86400+1800)/3600
+	if hours == 24 {
+		days, hours = days+1, 0
+	}
+	plural := func(n int64, one string) string {
+		if n == 1 {
+			return "1 " + one
+		}
+		return fmt.Sprintf("%d %ss", n, one)
+	}
+	switch {
+	case days == 0 && hours == 0:
+		return "less than an hour"
+	case days == 0:
+		return plural(hours, "hour")
+	case hours == 0:
+		return plural(days, "day")
+	}
+	return plural(days, "day") + " " + plural(hours, "hour")
 }
 
 func dateText(unix int64) string { return ExpiryText(unix * 1000) }

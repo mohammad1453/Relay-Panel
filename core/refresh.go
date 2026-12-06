@@ -121,6 +121,7 @@ func (s *Service) Pulse() error {
 		online[e] = true
 	}
 	l.clients, l.online = clients, online
+	l.noteOnline(online, s.nowMS())
 	l.at, l.errCode = s.now(), ""
 	return nil
 }
@@ -139,6 +140,9 @@ func (s *Service) refresh() error {
 		if records, err = remote.ClientsWith(inbounds); err == nil {
 			online, onlineErr := remote.Online()
 			s.apply(inbounds, records, online, onlineErr == nil)
+			if seen, err := remote.LastOnline(); err == nil {
+				s.Live.mergeSeen(seen) // older 3X-UI without it: only what Relay saw online itself
+			}
 			s.rf.fullAt = time.Now()
 			return nil
 		}
@@ -191,6 +195,7 @@ func (s *Service) apply(rows []*xui.Inbound, records []*xui.Record, online []str
 		l.inbounds = inbounds
 	}
 	l.clients, l.online = byEmail, isOnline
+	l.noteOnline(isOnline, s.nowMS())
 	l.at, l.errCode, l.mode, l.version, l.ready = s.now(), "", mode, version, true
 	l.mu.Unlock()
 

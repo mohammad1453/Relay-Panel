@@ -180,7 +180,7 @@ func TestCSRFIsChecked(t *testing.T) {
 
 func TestResellerSeesOnlyOwnCustomersAndNoAdminPages(t *testing.T) {
 	s := newSite(t)
-	cid, err := s.svc.CreateCustomer(s.other, core.CustomerForm{Email: "not-yours", Volume: "1", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	cid, err := s.svc.CreateCustomer(s.other, core.CustomerForm{Email: "not-yours", Volume: "1", Enable: true, Seconds: 48 * 3600, Inbounds: []int{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,8 +212,7 @@ func TestCreateCustomerThroughForm(t *testing.T) {
 	b := s.browser()
 	b.login("seller")
 	b.get("/customers/new")
-	exp := time.Now().Add(72 * time.Hour).Format("2006-01-02T15:04")
-	code, where := b.post("/customers/new", url.Values{"email": {"ali-phone"}, "volume": {"10"}, "enable": {"on"}, "expiry": {exp}, "inbounds": {"1"}})
+	code, where := b.post("/customers/new", url.Values{"email": {"ali-phone"}, "volume": {"10"}, "enable": {"on"}, "time": {"new"}, "days": {"3"}, "hours": {"6"}, "inbounds": {"1"}})
 	if code != 303 || !strings.Contains(where, "customer_created") {
 		t.Fatalf("create: %d %s", code, where)
 	}
@@ -222,15 +221,69 @@ func TestCreateCustomerThroughForm(t *testing.T) {
 	}
 	// Too much data: the form comes back with the error next to the field.
 	b.get("/customers/new")
-	code, body := b.post("/customers/new", url.Values{"email": {"big-one"}, "volume": {"500"}, "enable": {"on"}, "expiry": {exp}, "inbounds": {"1"}})
+	code, body := b.post("/customers/new", url.Values{"email": {"big-one"}, "volume": {"500"}, "enable": {"on"}, "days": {"3"}, "inbounds": {"1"}})
 	if code != 400 || !strings.Contains(body, "Not enough data left") || !strings.Contains(body, `value="big-one"`) {
 		t.Fatalf("quota error: %d", code)
+	}
+	c := s.panel.Client("ali-phone")
+	end := int64(c["expiryTime"].(float64))
+	if want := time.Now().Add(78 * time.Hour).UnixMilli(); end < want-60000 || end > want+60000 {
+		t.Fatalf("3 days 6 hours ended at %d, want about %d", end, want)
+	}
+	// Edit: "keep" leaves the end alone; "add" stacks on what is left.
+	var cid int64
+	s.svc.Store.Read(func(d *store.Data) { cid = d.CustomerByEmail("ali-phone").ID })
+	edit := "/customers/" + itoa(cid) + "/edit"
+	_, page := b.get(edit)
+	if !strings.Contains(page, "Keep as it is") || strings.Contains(page, `type="datetime-local"`) {
+		t.Fatal("edit form has no keep choice or still a date picker")
+	}
+	b.post(edit, url.Values{"volume": {"10"}, "enable": {"on"}, "time": {"keep"}, "days": {"99"}, "inbounds": {"1"}})
+	if got := int64(s.panel.Client("ali-phone")["expiryTime"].(float64)); got != end {
+		t.Fatalf("keep moved the end by %d ms", got-end)
+	}
+	b.post(edit, url.Values{"volume": {"10"}, "enable": {"on"}, "time": {"add"}, "days": {"1"}, "hours": {"0"}, "inbounds": {"1"}})
+	if got := int64(s.panel.Client("ali-phone")["expiryTime"].(float64)); got != end+86400000 {
+		t.Fatalf("add moved the end by %d ms", got-end)
+	}
+	code, body = b.post(edit, url.Values{"volume": {"10"}, "enable": {"on"}, "time": {"new"}, "days": {"0"}, "hours": {"0"}, "inbounds": {"1"}})
+	if code != 400 || !strings.Contains(body, "at least 1 hour") {
+		t.Fatalf("zero time accepted: %d", code)
+	}
+}
+
+func TestBulkPageLetsYouPickCustomers(t *testing.T) {
+	s := newSite(t)
+	var ids []int64
+	for _, n := range []string{"c-one", "c-two", "c-three"} {
+		id, err := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: n, Volume: "1", Enable: true, Seconds: 48 * 3600, Inbounds: []int{1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	b := s.browser()
+	b.login("seller")
+	b.get("/customers")
+	// From the list with one ticked: all are listed, only that one is ticked.
+	code, page := b.post("/bulk", url.Values{"stage": {"choose"}, "ids": {itoa(ids[1])}})
+	if code != 200 || strings.Count(page, `class="pick-row"`) != 3 || strings.Count(page, " checked>") < 1 || !strings.Contains(page, `value="`+itoa(ids[1])+`" checked`) {
+		t.Fatalf("picker: %d", code)
+	}
+	// Nothing ticked on the bulk page: nothing happens.
+	code, page = b.post("/bulk", url.Values{"stage": {"preview"}, "picking": {"1"}, "action": {"disable"}})
+	if !strings.Contains(page, "Tick at least one customer") {
+		t.Fatalf("empty pick: %d", code)
+	}
+	code, page = b.post("/bulk", url.Values{"stage": {"preview"}, "picking": {"1"}, "action": {"time"}, "days": {"2"}, "ids": {itoa(ids[0]), itoa(ids[2])}})
+	if code != 200 || !strings.Contains(page, "2 will change") {
+		t.Fatalf("time preview: %d", code)
 	}
 }
 
 func TestEveryPageRenders(t *testing.T) {
 	s := newSite(t)
-	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Seconds: 48 * 3600, Inbounds: []int{1}})
 	s.svc.CreateRequest(s.other, "10", 5, "please")
 	admin := s.browser()
 	admin.login("admin")
@@ -304,7 +357,7 @@ func TestCompressedPagesAndCachedFiles(t *testing.T) {
 
 func TestLivePagesAreMarkedAndUpdatesDontKeepSessionsAlive(t *testing.T) {
 	s := newSite(t)
-	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Seconds: 48 * 3600, Inbounds: []int{1}})
 	b := s.browser()
 	b.login("seller")
 	for _, p := range []string{"/", "/customers", "/customers/" + itoa(cid)} {
@@ -346,5 +399,15 @@ func TestLivePagesAreMarkedAndUpdatesDontKeepSessionsAlive(t *testing.T) {
 	ss.get(token, true)
 	if ss.m[digest(token)].seen.Equal(old) {
 		t.Fatal("a click did not keep the session alive")
+	}
+}
+
+func TestQRCode(t *testing.T) {
+	svg := string(qrSVG("vless://3be2451b-490a-4de2-9d89-5c9ded7e6b5e@example.com:443?type=ws#ali"))
+	if !strings.HasPrefix(svg, `<svg class="qr"`) || !strings.Contains(svg, "h1v1h-1z") {
+		t.Fatalf("no QR drawn: %.80s", svg)
+	}
+	if qrSVG("") != "" || qrSVG(strings.Repeat("x", 5000)) != "" {
+		t.Fatal("empty or too long text should draw nothing")
 	}
 }

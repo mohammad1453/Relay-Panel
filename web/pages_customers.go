@@ -151,9 +151,23 @@ func (s *Server) customerLinks(w http.ResponseWriter, r *http.Request) {
 
 // formValues are the customer form fields as typed (kept when the form is shown again).
 type formValues struct {
-	Email, Comment, Volume, Expiry, Days, UUID, SubID, Credential string
-	Enable, FirstUse                                              bool
-	Inbounds                                                      []int
+	Email, Comment, Volume, UUID, SubID, Credential string
+	Time, Days, Hours                               string
+	Enable, FirstUse                                bool
+	Inbounds                                        []int
+}
+
+// timeNow describes a customer's current end of service for the edit form.
+func timeNow(expiry, now int64) string {
+	switch {
+	case expiry == 0:
+		return "Never ends"
+	case expiry < 0:
+		return core.DurationText(-expiry/1000) + ", starting at the first connection (not connected yet)"
+	case expiry/1000 <= now:
+		return "Ended " + time.UnixMilli(expiry).Format("2006-01-02 15:04")
+	}
+	return "Ends " + time.UnixMilli(expiry).Format("2006-01-02 15:04") + " · " + core.DurationText(expiry/1000-now) + " left"
 }
 
 func (s *Server) customerFormPage(w http.ResponseWriter, r *http.Request, status int, cid int64, v *formValues, err error) {
@@ -177,13 +191,12 @@ func (s *Server) customerFormPage(w http.ResponseWriter, r *http.Request, status
 			row := rowOf(d, s.svc.Live, c, now)
 			data["C"] = row
 			if v == nil {
-				v = &formValues{Volume: core.GBText(row.Limit), Comment: row.Comment, Enable: row.Enabled, Inbounds: row.InboundIDs, Days: "30"}
-				if row.Expiry < 0 {
-					v.FirstUse, v.Days = true, strconv.FormatInt(-row.Expiry/86400000, 10)
-				} else if row.Expiry > 0 {
-					v.Expiry = localInput(row.Expiry / 1000)
-				}
+				v = &formValues{Volume: core.GBText(row.Limit), Comment: row.Comment, Enable: row.Enabled, Inbounds: row.InboundIDs,
+					Time: "keep", Days: "30", Hours: "0", FirstUse: row.Expiry < 0}
 			}
+			data["Current"] = timeNow(row.Expiry, now)
+			data["CurrentEnd"] = row.Expiry
+			data["CanWait"] = row.Used == 0 && row.Expiry <= 0 // never connected: "start at first connection" still possible
 		}
 		if owner == nil {
 			ok = false
@@ -193,8 +206,11 @@ func (s *Server) customerFormPage(w http.ResponseWriter, r *http.Request, status
 		if !owner.IsAdmin() && owner.Plan != nil {
 			data["Left"], data["PlanEnds"] = owner.Plan.Left(), owner.Plan.Expires
 		}
+		if cid == 0 {
+			data["CanWait"] = true
+		}
 		if v == nil {
-			v = &formValues{Enable: true, Days: "30", Expiry: localInput(now + 30*86400)}
+			v = &formValues{Enable: true, Time: "new", Days: "30", Hours: "0"}
 		}
 		supported := map[string]bool{}
 		for _, p := range s.svc.Remote().Protocols() {
@@ -226,13 +242,13 @@ func fieldOf(code string) string {
 	switch code {
 	case "invalid_volume", "insufficient_quota":
 		return "volume"
-	case "invalid_expiry", "use_fixed_expiry":
+	case "invalid_expiry":
 		return "expiry"
 	case "invalid_identifier", "identity_conflict":
 		return "email"
 	case "inbound_denied", "inbound_unavailable", "mixed_protocols", "no_inbound", "single_inbound":
 		return "inbounds"
-	case "password_policy", "wrong_password":
+	case "password_policy", "admin_password_policy", "wrong_password":
 		return "password"
 	case "invalid_tag", "tag_conflict":
 		return "tag"
@@ -243,26 +259,38 @@ func fieldOf(code string) string {
 func readCustomerForm(r *http.Request) (*formValues, core.CustomerForm, error) {
 	v := &formValues{
 		Email: r.PostFormValue("email"), Comment: r.PostFormValue("comment"), Volume: r.PostFormValue("volume"),
-		Expiry: r.PostFormValue("expiry"), Days: r.PostFormValue("days"), UUID: r.PostFormValue("uuid"),
+		Time: r.PostFormValue("time"), Days: r.PostFormValue("days"), Hours: r.PostFormValue("hours"), UUID: r.PostFormValue("uuid"),
 		SubID: r.PostFormValue("sub_id"), Credential: r.PostFormValue("credential"),
 		Enable: r.PostFormValue("enable") == "on", FirstUse: r.PostFormValue("first_use") == "on", Inbounds: formInts(r, "inbounds"),
 	}
+	if v.Time != "keep" && v.Time != "add" {
+		v.Time = "new"
+	}
 	f := core.CustomerForm{Email: v.Email, Comment: strings.TrimSpace(v.Comment), Volume: v.Volume, Enable: v.Enable, FirstUse: v.FirstUse,
-		UUID: v.UUID, SubID: v.SubID, Credential: v.Credential, Inbounds: v.Inbounds}
-	if v.FirstUse {
-		days, err := strconv.Atoi(strings.TrimSpace(v.Days))
-		if err != nil {
-			return v, f, core.Err("invalid_expiry")
-		}
-		f.Days = days
-	} else {
-		at, ok := parseLocal(v.Expiry)
+		UUID: v.UUID, SubID: v.SubID, Credential: v.Credential, Inbounds: v.Inbounds, Time: v.Time}
+	if v.Time != "keep" {
+		sec, ok := durationOf(v.Days, v.Hours)
 		if !ok {
 			return v, f, core.Err("invalid_expiry")
 		}
-		f.Expiry = at * 1000
+		f.Seconds = sec
 	}
 	return v, f, nil
+}
+
+// durationOf reads the "days" and "hours" fields; an empty field is 0.
+func durationOf(days, hours string) (int64, bool) {
+	num := func(v string, max int64) (int64, bool) {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			return 0, true
+		}
+		n, err := strconv.ParseInt(v, 10, 64)
+		return n, err == nil && n >= 0 && n <= max
+	}
+	d, ok1 := num(days, 3650)
+	h, ok2 := num(hours, 23)
+	return d*86400 + h*3600, ok1 && ok2
 }
 
 func (s *Server) customerNew(w http.ResponseWriter, r *http.Request) {
@@ -316,6 +344,14 @@ func (s *Server) customerDelete(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, back, "customer_deleted", "")
 }
 
+func (s *Server) customerReset(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.ResetUsage(who(r), pathID(r)); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.redirectBack(w, r, "usage_reset", "")
+}
+
 func (s *Server) customerToggle(w http.ResponseWriter, r *http.Request) {
 	on := r.PostFormValue("on") == "1"
 	if err := s.svc.SetEnabled(who(r), pathID(r), on); err != nil {
@@ -327,11 +363,23 @@ func (s *Server) customerToggle(w http.ResponseWriter, r *http.Request) {
 
 // ----- Bulk changes -------------------------------------------------------------------------------
 
-var bulkLabels = map[string]string{"add": "Add", "remove": "Remove", "move": "Move to", "enable": "Turn on", "disable": "Turn off"}
+var bulkLabels = map[string]string{"add": "Add", "remove": "Remove", "move": "Move to", "enable": "Turn on", "disable": "Turn off", "time": "Add time:", "data": "Add data:"}
 
 func (s *Server) bulkPage(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
 	s.bulk(w, r, "choose", http.StatusOK, "")
+}
+
+// bulkSeconds reads the "add time" fields of the bulk page.
+func bulkSeconds(r *http.Request) int64 {
+	sec, _ := durationOf(r.Form.Get("days"), r.Form.Get("hours"))
+	return sec
+}
+
+// bulkExtra is the time or data the bulk page adds.
+func bulkExtra(r *http.Request) core.BulkExtra {
+	b, _ := core.Volume(r.Form.Get("gb"))
+	return core.BulkExtra{Seconds: bulkSeconds(r), Bytes: b}
 }
 
 func (s *Server) bulkStep(w http.ResponseWriter, r *http.Request) {
@@ -340,20 +388,31 @@ func (s *Server) bulkStep(w http.ResponseWriter, r *http.Request) {
 		ids := s.bulkTargets(r)
 		action := r.PostFormValue("action")
 		picked := formInts(r, "pick")
-		plan, err := s.svc.PlanBulk(who(r), ids, action, picked)
-		if err == nil {
-			summary := bulkLabels[action]
-			if action == "add" || action == "remove" || action == "move" {
-				var names []string
-				for _, id := range picked {
-					names = append(names, s.svc.Live.InboundName(id))
+		var err error
+		if len(ids) == 0 {
+			err = core.Err("bulk_none")
+		} else {
+			var plan []*store.JobItem
+			plan, err = s.svc.PlanBulk(who(r), ids, action, picked, bulkExtra(r))
+			if err == nil {
+				summary := bulkLabels[action]
+				switch action {
+				case "add", "remove", "move":
+					var names []string
+					for _, id := range picked {
+						names = append(names, s.svc.Live.InboundName(id))
+					}
+					summary += " " + strings.Join(names, ", ")
+				case "time":
+					summary += " " + core.DurationText(bulkSeconds(r))
+				case "data":
+					summary += " " + core.GBText(bulkExtra(r).Bytes) + " GB"
 				}
-				summary += " " + strings.Join(names, ", ")
-			}
-			var job string
-			if job, err = s.svc.StartBulk(who(r), action, plan, summary); err == nil {
-				s.redirect(w, r, "/jobs/"+job, "", "")
-				return
+				var job string
+				if job, err = s.svc.StartBulk(who(r), action, plan, summary); err == nil {
+					s.redirect(w, r, "/jobs/"+job, "", "")
+					return
+				}
 			}
 		}
 		s.bulk(w, r, "choose", http.StatusBadRequest, core.Code(err))
@@ -362,7 +421,9 @@ func (s *Server) bulkStep(w http.ResponseWriter, r *http.Request) {
 	s.bulk(w, r, stage, http.StatusOK, "")
 }
 
-// bulkTargets is the ticked customers, or everyone matching the list filters.
+// bulkTargets is the customers to change. On the bulk page that is exactly
+// the ticked ones; coming from the customer list it is the ticked ones there,
+// or everyone matching the list filters.
 func (s *Server) bulkTargets(r *http.Request) []int64 {
 	var ids []int64
 	for _, v := range r.Form["ids"] {
@@ -370,7 +431,7 @@ func (s *Server) bulkTargets(r *http.Request) []int64 {
 			ids = append(ids, n)
 		}
 	}
-	if len(ids) > 0 {
+	if len(ids) > 0 || r.Form.Get("picking") == "1" {
 		return ids
 	}
 	f := filterFrom(r.Form.Get)
@@ -391,11 +452,20 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 	}
 	picked := formInts(r, "pick")
 	f := filterFrom(r.Form.Get)
-	data := map[string]any{"Count": len(ids), "Action": action, "Picked": picked, "Filter": f, "Explicit": r.Form["ids"], "PageError": errKey}
+	days, hours := r.Form.Get("days"), r.Form.Get("hours")
+	if days == "" && hours == "" {
+		days = "30"
+	}
+	gbValue := r.Form.Get("gb")
+	if gbValue == "" {
+		gbValue = "10"
+	}
+	data := map[string]any{"Count": len(ids), "Action": action, "Picked": picked, "Filter": f, "PageError": errKey, "Days": days, "Hours": hours, "GB": gbValue}
 	supported := map[string]bool{}
 	for _, p := range s.svc.Remote().Protocols() {
 		supported[p] = true
 	}
+	now := time.Now().Unix()
 	s.st.Read(func(d *store.Data) {
 		var choices []store.Inbound
 		for _, ib := range s.visibleInbounds(d.User(u.ID)) {
@@ -404,16 +474,29 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 			}
 		}
 		data["Choices"] = choices
-		var sample []string
+		// Everyone the person may change (matching the list filters they came
+		// with), with the chosen ones ticked.
+		rows := customers(d, s.svc.Live, u, f, now)
+		listed := map[int64]bool{}
+		for _, row := range rows {
+			listed[row.ID] = true
+		}
 		for _, id := range ids {
-			if c := d.Customer(id); c != nil && len(sample) < 8 {
-				sample = append(sample, c.Email)
+			if c := d.Customer(id); c != nil && !listed[id] && (u.IsAdmin() || c.OwnerID == u.ID) {
+				rows = append(rows, rowOf(d, s.svc.Live, c, now))
+				listed[id] = true
 			}
 		}
-		data["Sample"] = sample
+		chosen := map[int64]bool{}
+		for _, id := range ids {
+			chosen[id] = true
+		}
+		data["Rows"], data["Chosen"] = rows, chosen
 	})
-	if stage == "preview" && len(ids) > 0 {
-		plan, err := s.svc.PlanBulk(who(r), ids, action, picked)
+	if stage == "preview" && len(ids) == 0 {
+		data["PageError"] = "bulk_none"
+	} else if stage == "preview" {
+		plan, err := s.svc.PlanBulk(who(r), ids, action, picked, bulkExtra(r))
 		if err != nil {
 			data["PageError"] = core.Code(err)
 		} else {
@@ -429,10 +512,80 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 			for _, ib := range s.svc.Live.Inbounds() {
 				names[ib.ID] = ib.Name
 			}
-			data["Plan"], data["Changes"], data["Skips"], data["Names"] = plan, changes, skips, names
+			ends, was := map[int64]string{}, map[int64]string{}
+			limits, newLimits := map[int64]string{}, map[int64]string{}
+			if action == "data" {
+				for _, it := range plan {
+					if rec := s.svc.Live.Client(it.Email); rec != nil {
+						l := xui.Num(rec.Raw["totalGB"])
+						limits[it.CustomerID] = core.GBText(l) + " GB"
+						newLimits[it.CustomerID] = core.GBText(l+it.AddBytes) + " GB"
+					}
+				}
+			}
+			data["Limits"], data["NewLimits"] = limits, newLimits
+			if action == "time" {
+				for _, it := range plan {
+					if rec := s.svc.Live.Client(it.Email); rec != nil {
+						ends[it.CustomerID] = expiryAfterAdd(rec.Expiry, it.AddSeconds, now)
+						was[it.CustomerID] = core.ExpiryText(rec.Expiry)
+					}
+				}
+			}
+			data["Was"] = was
+			if action == "data" {
+				data["Costs"] = s.bulkCosts(plan)
+			}
+			data["Plan"], data["Changes"], data["Skips"], data["Names"], data["Ends"] = plan, changes, skips, names, ends
 		}
 	}
 	s.render(w, r, status, "bulk.html", "Change many customers", data)
+}
+
+// BulkCost is what an "add data" bulk change takes from one reseller's plan.
+type BulkCost struct {
+	Owner       string
+	Need, Left  int64
+	Short, Free bool
+}
+
+func (s *Server) bulkCosts(plan []*store.JobItem) []BulkCost {
+	need := map[string]int64{}
+	var order []string
+	for _, it := range plan {
+		if it.State != "waiting" {
+			continue
+		}
+		if _, ok := need[it.Owner]; !ok {
+			order = append(order, it.Owner)
+		}
+		need[it.Owner] += it.AddBytes
+	}
+	var out []BulkCost
+	s.st.Read(func(d *store.Data) {
+		for _, name := range order {
+			c := BulkCost{Owner: name, Need: need[name]}
+			if u := d.UserByName(name); u != nil && u.IsAdmin() {
+				c.Free = true
+			} else if u != nil && u.Plan != nil {
+				c.Left = u.Plan.Left()
+				c.Short = c.Need > c.Left
+			}
+			out = append(out, c)
+		}
+	})
+	return out
+}
+
+// expiryAfterAdd shows the end of service after adding time (for the preview).
+func expiryAfterAdd(expiry, sec, now int64) string {
+	switch {
+	case expiry < 0:
+		return core.ExpiryText(expiry - sec*1000)
+	case expiry > now*1000:
+		return core.ExpiryText(expiry + sec*1000)
+	}
+	return core.ExpiryText((now + sec) * 1000)
 }
 
 func (s *Server) jobPage(w http.ResponseWriter, r *http.Request) {

@@ -7,9 +7,10 @@
     <p class="muted">{{if $c.Comment}}{{$c.Comment}} · {{end}}{{if .User.IsAdmin}}{{if $c.AdminOwned}}Admin customer{{else}}Reseller <a href="{{u "/resellers/"}}{{$c.OwnerID}}">{{$c.Owner}}</a>{{end}} · {{end}}Created {{date $c.Created}}</p>
   </div>
   {{if $c.Known}}<div class="head-actions">
-    <a class="btn" href="{{u "/customers/"}}{{$c.ID}}/links">{{template "icon" "link"}}<span>Links</span></a>
+    <a class="btn" href="{{u "/customers/"}}{{$c.ID}}/links">{{template "icon" "qr"}}<span>QR and links</span></a>
     {{if .D.Writable}}
     <form method="post" action="{{u "/customers/"}}{{$c.ID}}/toggle">{{template "csrf" .}}<input type="hidden" name="on" value="{{if $c.Enabled}}0{{else}}1{{end}}"><button class="btn" data-busy>{{if $c.Enabled}}Turn off{{else}}Turn on{{end}}</button></form>
+    {{if and (gt $c.Used 0) (ne $c.State "expired")}}<form method="post" action="{{u "/customers/"}}{{$c.ID}}/reset">{{template "csrf" .}}<button class="btn" data-ask="Reset the usage of {{$c.Email}} to 0?{{if and (not $c.AdminOwned) (gt $c.Limit 0)}} The {{gb $c.Used}} GB already used is taken from the plan.{{end}}" data-busy>{{template "icon" "undo"}}<span>Reset usage</span></button></form>{{end}}
     <a class="btn btn-primary" href="{{u "/customers/"}}{{$c.ID}}/edit">{{template "icon" "edit"}}<span>Edit</span></a>
     {{end}}
   </div>{{end}}
@@ -23,7 +24,7 @@
   <div class="stat"><small>Used</small><b>{{gb $c.Used}} <span class="unit">/ {{if $c.Limit}}{{gb $c.Limit}} GB{{else}}unlimited{{end}}</span></b>{{template "bar" $c.Percent}}</div>
   <div class="stat"><small>Left</small><b>{{gb $c.Left}} <span class="unit">GB</span></b></div>
   <div class="stat"><small>Ends</small><b class="b-sm">{{expiry $c.Expiry}}</b>{{if gt $c.Expiry 0}}<span class="stat-sub">{{date (ms $c.Expiry)}}</span>{{end}}</div>
-  <div class="stat"><small>Connection</small><b class="b-sm">{{if $c.Online}}<span class="dot-online"></span> Online{{else if $c.Known}}Offline{{else}}Unknown{{end}}</b><span class="stat-sub">3X-UI read {{rel .Sync.OK}}</span></div>
+  <div class="stat"><small>Connection</small><b class="b-sm">{{if $c.Online}}<span class="dot-online"></span> Online{{else if $c.Known}}Offline{{else}}Unknown{{end}}</b><span class="stat-sub">{{if $c.Online}}Connected now{{else if $c.LastSeen}}Last online {{rel $c.LastSeen}}{{else if eq $c.Used 0}}Never connected{{else}}Last online not known{{end}}</span></div>
 </div>
 
 <div class="grid-2">

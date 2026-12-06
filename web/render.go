@@ -198,6 +198,7 @@ func (s *Server) funcs() template.FuncMap {
 		"add":   func(a, b int) int { return a + b },
 		"sub":   func(a, b int) int { return a - b },
 		"deref": func(b *bool) bool { return b != nil && *b },
+		"qr":    qrSVG,
 		"deref64": func(v *int64) int64 {
 			if v == nil {
 				return 0
@@ -277,7 +278,7 @@ func expiryShort(ms int64) string {
 	case ms == 0:
 		return "Never"
 	case ms < 0:
-		return fmt.Sprintf("%d days from first use", -ms/86400000)
+		return core.DurationText(-ms/1000) + " from first use"
 	}
 	left := ms/1000 - time.Now().Unix()
 	switch {

@@ -40,6 +40,23 @@
     });
   });
 
+  // Row actions (on document, so rows swapped in by live updates work too):
+  // icon buttons with data-ask ask first; switches with data-submit send
+  // their form (data-ask-off asks before turning something off).
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-ask]');
+    if (b && !window.confirm(b.dataset.ask)) e.preventDefault();
+  });
+  document.addEventListener('change', function (e) {
+    var sw = e.target;
+    if (!sw.matches || !sw.matches('[data-submit]')) return;
+    if (!sw.checked && sw.dataset.askOff && !window.confirm(sw.dataset.askOff)) { sw.checked = true; return; }
+    var form = document.getElementById(sw.dataset.submit);
+    if (!form) return;
+    sw.disabled = true;
+    if (form.requestSubmit) form.requestSubmit(); else form.submit();
+  });
+
   // Show that a form is being sent, and stop double clicks.
   document.addEventListener('submit', function (e) {
     var b = e.submitter;
@@ -50,6 +67,20 @@
 
   // Selects that filter a list right away.
   $$('[data-autosubmit]').forEach(function (s) { s.addEventListener('change', function () { s.form.submit(); }); });
+
+  // Copy a text straight from a button (customer rows): data-copy-text.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-copy-text]');
+    if (!b) return;
+    var text = b.dataset.copyText, done = function () {
+      b.classList.add('copied'); b.title = 'Copied'; setTimeout(function () { b.classList.remove('copied'); b.title = 'Copy subscription link'; }, 1500);
+    };
+    var fallback = function () {
+      var t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (x) {} t.remove();
+    };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
+  });
 
   // Copy buttons.
   $$('[data-copy]').forEach(function (b) {
@@ -72,6 +103,7 @@
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
   });
+  // Reseller plan: "+30 days" buttons move the end date.
   $$('[data-add-days]').forEach(function (b) {
     b.addEventListener('click', function () {
       var input = document.getElementById(b.dataset.target);
@@ -83,15 +115,43 @@
     });
   });
 
-  // Customer form: fixed date or days from first connection; plan summary; one protocol at a time.
-  var firstUse = $('#first-use');
-  if (firstUse) {
-    var sync = function () {
-      $$('[data-show-when="fixed"]').forEach(function (el) { el.hidden = firstUse.checked; });
-      $$('[data-show-when="first-use"]').forEach(function (el) { el.hidden = !firstUse.checked; });
+  // Customer form: time as days + hours; keep / set new / add; preview of the end.
+  var timeBox = $('[data-time-box]');
+  if (timeBox) {
+    var days = $('#days'), hours = $('#hours'), wait = $('#first-use'), preview = $('#ends-preview');
+    var fields = $('[data-time-fields]', timeBox), modes = $$('[data-time-mode]', timeBox);
+    var currentEnd = timeBox.dataset.currentEnd === '' ? null : +timeBox.dataset.currentEnd;
+    var mode = function () { var m = modes.filter(function (r) { return r.checked; })[0]; return m ? m.value : 'new'; };
+    var span = function (sec) {
+      var d = Math.floor(sec / 86400), h = Math.round((sec % 86400) / 3600);
+      var p = function (n, w) { return n + ' ' + w + (n === 1 ? '' : 's'); };
+      return d && h ? p(d, 'day') + ' ' + p(h, 'hour') : d ? p(d, 'day') : p(h, 'hour');
     };
-    firstUse.addEventListener('change', sync);
-    sync();
+    var when = function (ms) {
+      return new Date(ms).toLocaleString(undefined, { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    };
+    var show = function () {
+      var m = mode();
+      fields.hidden = m === 'keep';
+      var sec = Math.max(0, parseInt(days.value, 10) || 0) * 86400 + Math.max(0, parseInt(hours.value, 10) || 0) * 3600;
+      if (m === 'keep') { preview.textContent = ''; return; }
+      if (sec < 3600) { preview.textContent = 'Enter at least 1 hour.'; return; }
+      var now = Date.now(), text;
+      if (m === 'add' && currentEnd !== null) {
+        if (currentEnd < 0) text = 'Lasts ' + span(-currentEnd / 1000 + sec) + ' from the first connection';
+        else if (currentEnd === 0) text = 'Never ends, so there is nothing to add to';
+        else text = 'Ends ' + when(Math.max(currentEnd, now) + sec * 1000);
+      } else if (wait && wait.checked) {
+        text = 'Lasts ' + span(sec) + ' from the first connection';
+      } else {
+        text = 'Ends ' + when(now + sec * 1000);
+      }
+      preview.textContent = text;
+    };
+    $$('[data-days]', timeBox).forEach(function (b) { b.addEventListener('click', function () { days.value = b.dataset.days; hours.value = 0; show(); }); });
+    $$('[data-hours]', timeBox).forEach(function (b) { b.addEventListener('click', function () { days.value = 0; hours.value = b.dataset.hours; show(); }); });
+    [days, hours, wait].concat(modes).forEach(function (el) { if (el) { el.addEventListener('input', show); el.addEventListener('change', show); } });
+    show();
   }
   var volume = $('#volume');
   if (volume && volume.dataset.left !== '') {
@@ -151,10 +211,32 @@
       var a = (actions.filter(function (r) { return r.checked; })[0] || {}).value;
       $$('[data-explain]').forEach(function (p) { p.hidden = p.dataset.explain !== a; });
       var need = $('[data-needs-inbounds]');
-      if (need) need.hidden = a === 'enable' || a === 'disable';
+      if (need) need.hidden = a === 'enable' || a === 'disable' || a === 'time' || a === 'data';
+      var needTime = $('[data-needs-time]');
+      if (needTime) needTime.hidden = a !== 'time';
+      var needData = $('[data-needs-data]');
+      if (needData) needData.hidden = a !== 'data';
     };
     actions.forEach(function (r) { r.addEventListener('change', show); });
     show();
+  }
+
+  // Bulk page: find, tick and count customers.
+  var bulk = $('[data-bulk]');
+  if (bulk) {
+    var rows = $$('.pick-row', bulk), count = $('[data-bulk-count]'), find = $('[data-bulk-search]');
+    var tally = function () { count.textContent = rows.filter(function (r) { return r.firstElementChild.checked; }).length; };
+    var shown = function () { return rows.filter(function (r) { return !r.hidden; }); };
+    if (find) find.addEventListener('input', function () {
+      var q = find.value.trim().toLowerCase();
+      rows.forEach(function (r) { r.hidden = q !== '' && r.dataset.find.toLowerCase().indexOf(q) < 0; });
+    });
+    var all = $('[data-bulk-all]'), none = $('[data-bulk-none]');
+    if (all) all.addEventListener('click', function () { shown().forEach(function (r) { r.firstElementChild.checked = true; }); tally(); });
+    if (none) none.addEventListener('click', function () { rows.forEach(function (r) { r.firstElementChild.checked = false; }); tally(); });
+    rows.forEach(function (r) { r.firstElementChild.addEventListener('change', tally); });
+    // Enter in the search box finds; it must not send the form.
+    if (find) find.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
   }
 
   // Live pages: every 10 seconds, while the tab is visible, fetch this page

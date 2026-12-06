@@ -41,8 +41,11 @@ Relay is **one program**, about 10 MB, that keeps its own data in **one small fi
 - A **Telegram bot** with a live feed of reseller actions, warnings, a daily report and a **daily backup file**.
 
 **For resellers**
-- Create customers with a data limit, a fixed end date or "days from the first connection", a note, and one or more inbounds.
-- Edit, turn on or off, or delete customers. Change many customers at once (add, remove or move inbounds, turn on or off), with a preview first.
+- Create customers with a data limit, a time in **days and hours** (from now, or from the first connection; "1 hour" and "500 MB" test configs are one tap), a note, and one or more inbounds. A live line shows exactly when the service will end.
+- Edit customers: keep the time as it is, set a new time from now, or add time to what is left.
+- Each row of the customer list has action icons like 3X-UI (links, edit, details, delete) and an on/off switch. The resellers list has the same: edit, their customers, plan, activity, delete, and a switch to suspend.
+- Each customer has a **QR code** for its subscription link and single configs, a one-tap copy of the subscription link, **Reset usage** (the used data is taken from the plan) and a **last online** time.
+- Change many customers at once: tick exactly which customers, then add, remove or move inbounds, add time, add data, or turn them on or off, with a preview first.
 - Copy the subscription link or per-inbound config links.
 - See their plan, what's left to sell, customers ending soon or out of data, and their own activity.
 - Ask the admin for more data.
@@ -225,6 +228,7 @@ Resellers see only their own activity and what happened to their own customers.
 
 - The service runs as its own unprivileged user, under a strict systemd sandbox. It can only write to `/var/lib/relay`.
 - Passwords are stored as Argon2id hashes. Sign-in is rate-limited per IP address and per account, and failed sign-ins are logged with their IP.
+- Resellers may choose any password (even a short one) and are not forced to change it; the admin password needs at least 12 characters. Short reseller passwords are easier to guess, so the sign-in rate limits and the failed sign-in alerts matter.
 - Sessions are random tokens that are never stored in plain form; they expire after 12 hours, or 1 hour of inactivity.
 - Every form is protected against cross-site requests. Pages send strict security headers (Content Security Policy, no framing, no sniffing).
 - The panel is invisible without the secret path. **Use HTTPS** (your certificate files) for public access: without it, passwords cross the internet unencrypted.

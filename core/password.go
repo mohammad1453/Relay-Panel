@@ -19,17 +19,31 @@ const (
 	argonKeyLen  = 32
 )
 
-// HashPassword checks the password rules and returns a hash to store.
+// HashPassword returns a hash to store. Resellers may use any password
+// (they asked for easy ones); it only has to be there and not absurdly long.
 func HashPassword(password string) (string, error) {
-	if n := len([]rune(password)); n < 12 || n > 256 {
+	if n := len([]rune(password)); n < 1 || n > 256 {
 		return "", Err("password_policy")
 	}
+	return hash(password), nil
+}
+
+// HashAdminPassword is HashPassword for the admin, whose account controls
+// everything: at least 12 characters.
+func HashAdminPassword(password string) (string, error) {
+	if n := len([]rune(password)); n < 12 || n > 256 {
+		return "", Err("admin_password_policy")
+	}
+	return hash(password), nil
+}
+
+func hash(password string) string {
 	salt := make([]byte, 16)
 	rand.Read(salt)
 	key := argon2.IDKey([]byte(password), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
 	b64 := base64.RawStdEncoding
 	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", argonMemory, argonTime, argonThreads,
-		b64.EncodeToString(salt), b64.EncodeToString(key)), nil
+		b64.EncodeToString(salt), b64.EncodeToString(key))
 }
 
 // dummyHash is checked when a username does not exist, so the answer takes

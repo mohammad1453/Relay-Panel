@@ -47,7 +47,7 @@
 
 <section class="card">
   <header class="card-head"><h2>What resellers did recently</h2><a class="link" href="{{u "/activity"}}">Full activity log</a></header>
-  {{template "events" .D.Feed}}
+  {{template "events-short" .D.Feed}}
 </section>
 
 {{else}}
@@ -84,7 +84,7 @@
 
 <section class="card">
   <header class="card-head"><h2>Recent activity</h2><a class="link" href="{{u "/activity"}}">See all</a></header>
-  {{template "events" .D.Feed}}
+  {{template "events-short" .D.Feed}}
 </section>
 {{end}}
 {{end}}

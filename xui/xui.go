@@ -775,6 +775,50 @@ func (c *Client) Delete(email string) error {
 	return err
 }
 
+// ResetTraffic sets a client's usage back to 0. Classic panels count usage
+// per inbound, so each of the client's inbounds is reset.
+func (c *Client) ResetTraffic(email string, inbounds []int) error {
+	mode, err := c.currentMode()
+	if err != nil {
+		return err
+	}
+	if mode == ModeClassic {
+		for _, id := range inbounds {
+			if _, err := c.call("POST", fmt.Sprintf("inbounds/%d/resetClientTraffic/%s", id, url.PathEscape(email)), nil, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	_, err = c.call("POST", "clients/resetTraffic/"+url.PathEscape(email), nil, nil)
+	return err
+}
+
+// LastOnline is when each client was last connected (milliseconds), as far
+// as 3X-UI knows. Older panels without it give an empty map.
+func (c *Client) LastOnline() (map[string]int64, error) {
+	mode, err := c.currentMode()
+	if err != nil {
+		return nil, err
+	}
+	path := "clients/lastOnline"
+	if mode == ModeClassic {
+		path = "inbounds/lastOnline"
+	}
+	raw, err := c.call("POST", path, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int64{}
+	if len(raw) == 0 || string(raw) == "null" {
+		return out, nil
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fail("remote_schema")
+	}
+	return out, nil
+}
+
 // Attach puts an existing client on more inbounds.
 func (c *Client) Attach(email string, inbounds []int) error {
 	mode, err := c.currentMode()

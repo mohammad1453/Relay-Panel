@@ -17,7 +17,7 @@ func (s *Service) Bootstrap(username, password string) error {
 	if err != nil {
 		return err
 	}
-	hash, err := HashPassword(password)
+	hash, err := HashAdminPassword(password)
 	if err != nil {
 		return err
 	}
@@ -85,15 +85,20 @@ func (s *Service) Logout(who Who) {
 // ChangePassword sets a user's own new password.
 func (s *Service) ChangePassword(who Who, current, next string) error {
 	var hash string
+	admin := false
 	s.Store.Read(func(d *store.Data) {
 		if u := d.User(who.ID); u != nil {
-			hash = u.PasswordHash
+			hash, admin = u.PasswordHash, u.IsAdmin()
 		}
 	})
 	if !CheckPassword(hash, current) {
 		return Err("wrong_password")
 	}
-	newHash, err := HashPassword(next)
+	check := HashPassword
+	if admin {
+		check = HashAdminPassword
+	}
+	newHash, err := check(next)
 	if err != nil {
 		return err
 	}
@@ -110,16 +115,20 @@ func (s *Service) ChangePassword(who Who, current, next string) error {
 
 // ResetPassword sets a new password from the server console (forgotten password).
 func (s *Service) ResetPassword(username, password string) error {
-	hash, err := HashPassword(password)
-	if err != nil {
-		return err
-	}
 	return s.Store.Update(func(d *store.Data) error {
 		u := d.UserByName(strings.ToLower(username))
 		if u == nil {
 			return Err("not_found")
 		}
-		u.PasswordHash, u.MustChange, u.Suspended = hash, true, false
+		check := HashPassword
+		if u.IsAdmin() {
+			check = HashAdminPassword
+		}
+		hash, err := check(password)
+		if err != nil {
+			return err
+		}
+		u.PasswordHash, u.MustChange, u.Suspended = hash, u.IsAdmin(), false
 		s.record(d, nil, logged{Kind: "password_reset", OwnerID: ownerOf(u), Text: fmt.Sprintf("the password of **%s** was reset from the server console", u.Username)})
 		return nil
 	})
@@ -177,7 +186,7 @@ func (s *Service) CreateReseller(who Who, f ResellerForm) (int64, error) {
 			}
 		}
 		ids := sortedUnique(f.Inbounds)
-		u := &store.User{ID: d.NewID(), Username: name, PasswordHash: hash, Role: "reseller", Tag: tag, MustChange: true,
+		u := &store.User{ID: d.NewID(), Username: name, PasswordHash: hash, Role: "reseller", Tag: tag,
 			Notes: limitText(f.Notes, 2000), Created: s.now(), Inbounds: ids,
 			Plan: &store.Plan{Size: size, Started: s.now(), Expires: f.Expires}}
 		d.Users = append(d.Users, u)
@@ -188,6 +197,23 @@ func (s *Service) CreateReseller(who Who, f ResellerForm) (int64, error) {
 		return nil
 	})
 	return id, err
+}
+
+// SetSuspended suspends a reseller or lifts the suspension (the switch in
+// the resellers list); everything else stays as it is.
+func (s *Service) SetSuspended(who Who, uid int64, suspended bool) error {
+	var f ResellerForm
+	found := false
+	s.Store.Read(func(d *store.Data) {
+		if u := d.User(uid); u != nil && u.Role == "reseller" {
+			f = ResellerForm{Username: u.Username, Notes: u.Notes, Inbounds: u.Inbounds, Suspended: suspended}
+			found = true
+		}
+	})
+	if !found {
+		return ErrStatus("not_found", 404)
+	}
+	return s.UpdateReseller(who, uid, f)
 }
 
 // UpdateReseller saves the reseller form. Suspending turns the reseller's
@@ -226,7 +252,7 @@ func (s *Service) UpdateReseller(who Who, uid int64, f ResellerForm) error {
 		add("Suspended", yesNo(u.Suspended), yesNo(f.Suspended))
 		add("Notes", u.Notes, limitText(f.Notes, 2000))
 		if hash != "" {
-			changes = append(changes, [3]string{"Password", "", "reset (must be changed at next sign-in)"})
+			changes = append(changes, [3]string{"Password", "", "changed"})
 		}
 		kind := "reseller_update"
 		switch {
@@ -237,7 +263,7 @@ func (s *Service) UpdateReseller(who Who, uid int64, f ResellerForm) error {
 		}
 		u.Username, u.Notes, u.Suspended, u.Inbounds = name, limitText(f.Notes, 2000), f.Suspended, ids
 		if hash != "" {
-			u.PasswordHash, u.MustChange = hash, true
+			u.PasswordHash = hash
 		}
 		text := fmt.Sprintf("updated reseller **%s**", name)
 		if kind == "reseller_suspend" {

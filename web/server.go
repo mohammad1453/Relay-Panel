@@ -79,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /customers/{id}/links", s.auth(s.customerLinks))
 	mux.HandleFunc("POST /customers/{id}/delete", s.auth(s.customerDelete))
 	mux.HandleFunc("POST /customers/{id}/toggle", s.auth(s.customerToggle))
+	mux.HandleFunc("POST /customers/{id}/reset", s.auth(s.customerReset))
 	mux.HandleFunc("GET /bulk", s.auth(s.bulkPage))
 	mux.HandleFunc("POST /bulk", s.auth(s.bulkStep))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.jobPage))
@@ -91,6 +92,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /resellers/{id}/renew", s.admin(s.resellerRenew))
 	mux.HandleFunc("POST /resellers/{id}/adjust", s.admin(s.resellerAdjust))
 	mux.HandleFunc("POST /resellers/{id}/delete", s.admin(s.resellerDelete))
+	mux.HandleFunc("POST /resellers/{id}/suspend", s.admin(s.resellerSuspend))
 	mux.HandleFunc("GET /inbounds", s.admin(s.inboundList))
 	mux.HandleFunc("GET /requests", s.admin(s.requestsPage))
 	mux.HandleFunc("POST /requests/{id}/approve", s.admin(s.requestApprove))
@@ -222,7 +224,7 @@ func (s *Server) protect(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if st.user.ID != 0 && st.user.MustChange && r.URL.Path != "/account" && r.URL.Path != "/account/password" && r.URL.Path != "/logout" {
+		if st.user.ID != 0 && st.user.MustChange && st.user.IsAdmin() && r.URL.Path != "/account" && r.URL.Path != "/account/password" && r.URL.Path != "/logout" {
 			s.redirect(w, r, "/account", "must_change", "")
 			return
 		}

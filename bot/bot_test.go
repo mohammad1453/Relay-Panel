@@ -96,7 +96,7 @@ func TestLinkAlertsFeedAndDailyBackup(t *testing.T) {
 	// A reseller creates and quickly deletes a customer, then asks for data.
 	id, _ := svc.CreateReseller(admin, core.ResellerForm{Username: "seller", Password: "A-long-test-password!", Tag: "seller", Volume: "10", Expires: time.Now().Add(48 * time.Hour).Unix(), Inbounds: []int{1}})
 	seller := core.Who{ID: id, IP: "198.51.100.7"}
-	cid, err := svc.CreateCustomer(seller, core.CustomerForm{Email: "ali", Volume: "2", Enable: true, Expiry: time.Now().Add(48 * time.Hour).UnixMilli(), Inbounds: []int{1}})
+	cid, err := svc.CreateCustomer(seller, core.CustomerForm{Email: "ali", Volume: "2", Enable: true, Seconds: 48 * 3600, Inbounds: []int{1}})
 	if err != nil {
 		t.Fatal(err)
 	}

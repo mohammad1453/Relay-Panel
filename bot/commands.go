@@ -221,7 +221,7 @@ func (b *Bot) card(d *store.Data, c *store.Customer, viewer *store.User) (string
 	case rec.Expiry > 0:
 		ends = "ended"
 	case rec.Expiry < 0:
-		ends = fmt.Sprintf("%d days after first use", -rec.Expiry/86400000)
+		ends = core.DurationText(-rec.Expiry/1000) + " after first use"
 	}
 	var names []string
 	for _, iid := range rec.InboundIDs {

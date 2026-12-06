@@ -11,13 +11,16 @@ import (
 
 // CustomerForm is what a person typed on the customer form.
 type CustomerForm struct {
-	Email      string
-	Comment    string
-	Volume     string // GB
-	Enable     bool
-	FirstUse   bool  // count days from the first connection
-	Days       int   // with FirstUse
-	Expiry     int64 // fixed end, in milliseconds (without FirstUse)
+	Email   string
+	Comment string
+	Volume  string // GB
+	Enable  bool
+	// Time: how long the service lasts. Time is "new" (Seconds from now, or
+	// from the first connection with FirstUse), "add" (Seconds added to what
+	// is left) or "keep" (unchanged). A new customer always gets "new".
+	Time       string
+	Seconds    int64
+	FirstUse   bool
 	UUID       string
 	SubID      string
 	Credential string
@@ -52,7 +55,8 @@ func (s *Service) CreateCustomer(who Who, f CustomerForm) (int64, error) {
 		if ids, err = s.checkInbounds(owner, f.Inbounds, nil); err != nil {
 			return err
 		}
-		limit, expiry, err := s.limitAndExpiry(f, 0, 0)
+		f.Time = "new"
+		limit, expiry, err := s.limitAndExpiry(f, 0, 0, 0)
 		if err != nil {
 			return err
 		}
@@ -168,7 +172,7 @@ func (s *Service) UpdateCustomer(who Who, cid int64, f CustomerForm) error {
 		if err != nil {
 			return nil, err
 		}
-		limit, expiry, err := s.limitAndExpiry(f, xui.Num(cur.Raw["totalGB"]), cur.Expiry)
+		limit, expiry, err := s.limitAndExpiry(f, xui.Num(cur.Raw["totalGB"]), cur.Expiry, cur.Up+cur.Down)
 		if err != nil {
 			return nil, err
 		}
@@ -205,6 +209,119 @@ func (s *Service) SetEnabled(who Who, cid int64, on bool) error {
 	})
 }
 
+// AddTime adds seconds to what a customer has left (bulk changes).
+func (s *Service) AddTime(who Who, cid int64, seconds int64) error {
+	return s.change(who, cid, "customer_edit", func(owner *store.User, client map[string]any, inbounds []int, cur *xui.Record) ([]int, error) {
+		expiry, err := s.expiryFrom(CustomerForm{Time: "add", Seconds: seconds}, cur.Expiry, cur.Up+cur.Down)
+		if err != nil {
+			return nil, err
+		}
+		client["expiryTime"] = expiry
+		return inbounds, nil
+	})
+}
+
+// AddData raises a customer's data limit (bulk changes); the extra data is
+// taken from the plan like any edit.
+func (s *Service) AddData(who Who, cid int64, bytes int64) error {
+	return s.change(who, cid, "customer_edit", func(owner *store.User, client map[string]any, inbounds []int, cur *xui.Record) ([]int, error) {
+		limit := xui.Num(cur.Raw["totalGB"])
+		if limit <= 0 {
+			return nil, Err("bulk_unlimited")
+		}
+		client["totalGB"] = limit + bytes
+		return inbounds, nil
+	})
+}
+
+// ResetUsage sets a customer's usage back to 0 in 3X-UI, so it can use its
+// whole data limit again. For a reseller's customer that is new data sold:
+// what was already used (at most the limit) is taken from the plan.
+func (s *Service) ResetUsage(who Who, cid int64) error {
+	c, owner, err := s.target(who, cid)
+	if err != nil {
+		return err
+	}
+	unlock := s.lock(c.Email)
+	defer unlock()
+	remote := s.Remote()
+	cur, err := remote.Client(c.Email)
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return ErrStatus("remote_missing", 409)
+	}
+	used, limit := cur.Up+cur.Down, xui.Num(cur.Raw["totalGB"])
+	if !cur.HasTraffic || used == 0 {
+		return Err("nothing_to_reset")
+	}
+	if cur.Expiry > 0 && cur.Expiry <= s.nowMS() {
+		return Err("reset_expired") // the data would be paid for but couldn't be used
+	}
+	charge := int64(0)
+	if !owner.IsAdmin() && limit > 0 {
+		charge = min64(used, limit)
+	}
+	if charge > 0 {
+		err := s.Store.Update(func(d *store.Data) error {
+			o := d.User(owner.ID)
+			if o == nil || !o.Plan.Active(s.now()) {
+				return ErrStatus("plan_expired", 403)
+			}
+			if charge > o.Plan.Left() {
+				return Err("insufficient_quota")
+			}
+			o.Plan.Held += charge
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	sendErr := remote.ResetTraffic(c.Email, cur.InboundIDs)
+	after, readErr := remote.Client(c.Email)
+	done := readErr == nil && after != nil && after.HasTraffic && after.Up+after.Down < used
+	if sendErr == nil && !done && readErr != nil {
+		done = true // accepted, but the readback failed: trust the answer
+	}
+	s.Store.Update(func(d *store.Data) error {
+		o := d.User(owner.ID)
+		release(o, charge)
+		e := logged{Kind: "customer_reset", OwnerID: ownerOf(&owner), Customer: c.Email,
+			Changes: [][3]string{{"Used", GBText(used) + " GB", "0 GB"}}}
+		if !done {
+			e.Result, e.Reason = "failed", reasonText(firstErr(sendErr, readErr, Err("remote_rejected")))
+			if sendErr != nil {
+				e.Result = "refused"
+			}
+			e.Text = fmt.Sprintf("tried to reset the usage of customer **%s**; it didn't happen", c.Email)
+			s.record(d, &who, e)
+			return nil
+		}
+		if x := d.Customer(c.ID); x != nil && o != nil && charge > 0 {
+			o.Plan.Sold += charge
+			x.Paid += charge
+		}
+		e.Charge, e.Left = charge, left(o)
+		e.Text = fmt.Sprintf("reset the usage of customer **%s** (%s GB used → 0)", c.Email, GBText(used))
+		s.record(d, &who, e)
+		return nil
+	})
+	if !done {
+		return firstErr(sendErr, readErr, Err("remote_rejected"))
+	}
+	rec := after
+	if rec == nil || !rec.HasTraffic {
+		copy := *cur
+		copy.Up, copy.Down, copy.HasTraffic = 0, 0, true
+		rec = &copy
+	}
+	s.Live.put(c.Email, rec)
+	s.noteSeen(c.Email, rec)
+	return nil
+}
+
 // SetInbounds moves a customer to other inbounds (bulk changes).
 func (s *Service) SetInbounds(who Who, cid int64, ids []int) error {
 	return s.change(who, cid, "customer_edit", func(owner *store.User, client map[string]any, inbounds []int, cur *xui.Record) ([]int, error) {
@@ -215,6 +332,16 @@ func (s *Service) SetInbounds(who Who, cid int64, ids []int) error {
 // change runs one edit: read 3X-UI, change, hold the cost, send, then record
 // what 3X-UI really has afterwards.
 func (s *Service) change(who Who, cid int64, kind string, fn edit) error {
+	c, owner, err := s.target(who, cid)
+	if err != nil {
+		return err
+	}
+	return s.changeLocked(who, c, owner, kind, fn)
+}
+
+// target checks that who may change customer cid now and returns copies of
+// the customer and its owner.
+func (s *Service) target(who Who, cid int64) (store.Customer, store.User, error) {
 	var c store.Customer
 	var owner store.User
 	var err error
@@ -241,9 +368,10 @@ func (s *Service) change(who Who, cid int64, kind string, fn edit) error {
 			c, owner = *x, *o
 		}
 	})
-	if err != nil {
-		return err
-	}
+	return c, owner, err
+}
+
+func (s *Service) changeLocked(who Who, c store.Customer, owner store.User, kind string, fn edit) error {
 	unlock := s.lock(c.Email)
 	defer unlock()
 
@@ -471,9 +599,14 @@ func Refund(oldLimit, newLimit, used, paid int64) int64 {
 
 // ----- Checks ------------------------------------------------------------------------
 
+// MaxSeconds is the longest service: 10 years.
+const MaxSeconds = 3650 * 86400
+
 // limitAndExpiry reads the data limit and the end of the service from the form.
-// curLimit and curExpiry are what 3X-UI has now (0 for a new customer).
-func (s *Service) limitAndExpiry(f CustomerForm, curLimit, curExpiry int64) (int64, int64, error) {
+// curLimit, curExpiry and used are what 3X-UI has now (0 for a new customer).
+// 3X-UI keeps the end in milliseconds: 0 is never, a negative number is a
+// duration that starts at the first connection.
+func (s *Service) limitAndExpiry(f CustomerForm, curLimit, curExpiry, used int64) (int64, int64, error) {
 	limit, err := Volume(f.Volume)
 	if err != nil {
 		return 0, 0, err
@@ -481,22 +614,36 @@ func (s *Service) limitAndExpiry(f CustomerForm, curLimit, curExpiry int64) (int
 	if curLimit > 0 && strings.TrimSpace(f.Volume) == GBText(curLimit) {
 		limit = curLimit // shown rounded on the form; unchanged means exactly the same
 	}
-	if f.FirstUse {
-		if curExpiry > 0 {
-			return 0, 0, Err("use_fixed_expiry") // the first connection already happened
+	expiry, err := s.expiryFrom(f, curExpiry, used)
+	return limit, expiry, err
+}
+
+// expiryFrom works out the new end of the service.
+func (s *Service) expiryFrom(f CustomerForm, curExpiry, used int64) (int64, error) {
+	if f.Time == "keep" {
+		return curExpiry, nil
+	}
+	if f.Seconds < 3600 || f.Seconds > MaxSeconds {
+		return 0, Err("invalid_expiry")
+	}
+	ms := f.Seconds * 1000
+	now := s.nowMS()
+	if f.Time == "add" {
+		switch {
+		case curExpiry < 0: // still waiting for the first connection: the wait gets longer
+			return max64(curExpiry-ms, -MaxSeconds*1000), nil
+		case curExpiry == 0:
+			return 0, nil // never ends; nothing to add to
+		case curExpiry > now:
+			return min64(curExpiry+ms, now+MaxSeconds*1000), nil
 		}
-		if f.Days < 1 || f.Days > 3650 {
-			return 0, 0, Err("invalid_expiry")
-		}
-		return limit, -int64(f.Days) * 86400000, nil
+		return now + ms, nil // already ended: the new time starts now
 	}
-	if curExpiry > 0 && f.Expiry/60000 == curExpiry/60000 {
-		return limit, curExpiry, nil // unchanged (the form shows minutes); may already be in the past
+	// From the first connection only while there was none; otherwise from now.
+	if f.FirstUse && curExpiry <= 0 && used == 0 {
+		return -ms, nil
 	}
-	if f.Expiry <= s.nowMS() || f.Expiry > (s.now()+3650*86400)*1000 {
-		return 0, 0, Err("invalid_expiry")
-	}
-	return limit, f.Expiry, nil
+	return now + ms, nil
 }
 
 // checkInbounds checks the inbounds picked for a customer.

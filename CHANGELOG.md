@@ -6,6 +6,28 @@ All notable changes to Relay are listed here. The format follows
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-06
+
+### Changed
+- Customer time is now **days and hours** instead of a date picker, with quick buttons from 1 day to 365 days and test buttons for 1, 3, 6 and 12 hours. A line under the fields shows exactly when the service will end.
+- Editing a customer offers **Keep as it is** (the default), **Set new time** (from now) or **Add time** (to what is left). "Start at the first connection" on a customer who already connected now means "from now" instead of showing an error.
+- More quick data amounts: a 500 MB test, and 1 to 200 GB.
+- Customer and reseller lists have **action icons on every row**, like 3X-UI: links, edit, details and delete for customers; edit, customers, plan, activity and delete for resellers; and an on/off switch (for resellers it suspends them).
+- **Change many**: tick exactly which customers are changed, with a search box and "select all shown". New action: **Add time**.
+- Resellers may use **any password** and are no longer asked to change it at the first sign-in. The admin password still needs 12 characters.
+- The dashboard shows short one-line activity; the full details stay on the Activity page.
+
+- **QR codes** for the subscription link and every single config, and a QR icon on each customer row.
+- **Copy the subscription link** straight from the customer row.
+- **Reset usage** (row icon and customer page), like 3X-UI's "reset traffic". The data already used, at most the limit, is taken from the reseller's plan, because the customer can use the whole limit again. It is refused for customers whose time has ended (add time first).
+- **Add data** in Change many, charged to each reseller's plan; the preview shows the total per reseller and warns when a plan is short.
+- **Last online** on every customer ("Seen 25 minutes ago", "Never connected"), from 3X-UI and from Relay's own 10-second reads.
+
+### Fixed
+- On phones, a reseller's Plan and Activity tabs no longer scroll the whole page sideways; activity details no longer break into narrow columns; the filter tabs show that they scroll.
+- At tablet width the customer list no longer runs off the screen.
+- The subscription link box on a customer's page is no longer cut off.
+
 ## [3.0.0] - 2026-12-05
 
 Relay is rebuilt around one rule: **3X-UI is the only source of truth for customers.**

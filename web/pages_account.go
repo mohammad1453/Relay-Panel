@@ -99,7 +99,7 @@ func (s *Server) accountPassword(w http.ResponseWriter, r *http.Request) {
 		if code == "wrong_password" {
 			s.limits.allow("user:"+u.Username, 50, 15*time.Minute)
 		}
-		s.account(w, r, http.StatusBadRequest, map[string]any{"PageError": code, "Field": code})
+		s.account(w, r, http.StatusBadRequest, map[string]any{"PageError": code, "Field": fieldOf(code)})
 		return
 	}
 	s.sessions.dropUser(u.ID)
