@@ -401,3 +401,13 @@ func TestLivePagesAreMarkedAndUpdatesDontKeepSessionsAlive(t *testing.T) {
 		t.Fatal("a click did not keep the session alive")
 	}
 }
+
+func TestQRCode(t *testing.T) {
+	svg := string(qrSVG("vless://3be2451b-490a-4de2-9d89-5c9ded7e6b5e@example.com:443?type=ws#ali"))
+	if !strings.HasPrefix(svg, `<svg class="qr"`) || !strings.Contains(svg, "h1v1h-1z") {
+		t.Fatalf("no QR drawn: %.80s", svg)
+	}
+	if qrSVG("") != "" || qrSVG(strings.Repeat("x", 5000)) != "" {
+		t.Fatal("empty or too long text should draw nothing")
+	}
+}

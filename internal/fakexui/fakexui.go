@@ -57,9 +57,10 @@ type Panel struct {
 	Inbounds []map[string]any
 	Online   []string
 	Mode     string
-	Refuse   string        // when set, every change is refused with this message
-	Delay    time.Duration // when set, every answer takes this long (a slow panel)
-	NoSnap   bool          // an older 3X-UI without the traffic snapshot
+	Refuse   string           // when set, every change is refused with this message
+	Delay    time.Duration    // when set, every answer takes this long (a slow panel)
+	NoSnap   bool             // an older 3X-UI without the traffic snapshot
+	Seen     map[string]int64 // last online per client, in milliseconds
 	Calls    []string
 	count    int
 }
@@ -238,6 +239,8 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 		return reply(map[string]any{"client": rec, "inboundIds": ids, "usedTraffic": used}, true), nil
 	case path == "clients/onlines":
 		return reply(p.Online, true), nil
+	case path == "clients/lastOnline":
+		return reply(p.Seen, true), nil
 	case path == "inbounds/trafficSnapshot" && !p.NoSnap:
 		return reply(p.snapshot(r.URL.Query().Get("revision")), true), nil
 	case strings.HasPrefix(path, "clients/links/"):
@@ -317,6 +320,13 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 	case strings.HasPrefix(path, "clients/del/"):
 		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/del/"))
 		delete(p.Clients, email)
+	case strings.HasPrefix(path, "clients/resetTraffic/"):
+		email, _ := url.PathUnescape(strings.TrimPrefix(path, "clients/resetTraffic/"))
+		c := p.Clients[email]
+		if c == nil {
+			return replyMsg("record not found"), nil
+		}
+		c["traffic"] = map[string]any{"up": float64(0), "down": float64(0), "total": c["totalGB"]}
 	case strings.HasSuffix(path, "/attach") || strings.HasSuffix(path, "/detach"):
 		parts := strings.Split(path, "/")
 		email, _ := url.PathUnescape(parts[1])

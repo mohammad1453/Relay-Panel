@@ -31,18 +31,22 @@
   <section class="card">
     <header class="card-head"><h2>2. What should happen?</h2></header>
     <div class="seg">
-      {{range (pairs "add" "Add inbounds" "remove" "Remove inbounds" "move" "Move to" "time" "Add time" "enable" "Turn on" "disable" "Turn off")}}
+      {{range (pairs "add" "Add inbounds" "remove" "Remove inbounds" "move" "Move to" "time" "Add time" "data" "Add data" "enable" "Turn on" "disable" "Turn off")}}
       <label class="seg-item"><input type="radio" name="action" value="{{index . 0}}"{{if eq (index . 0) $p.D.Action}} checked{{end}} data-action><span>{{index . 1}}</span></label>{{end}}
     </div>
     <p class="hint" data-explain="add">The chosen inbounds are added; customers keep the ones they have. Only inbounds with the customer's protocol are added.</p>
     <p class="hint" data-explain="remove">The chosen inbounds are removed. A customer always keeps at least one.</p>
     <p class="hint" data-explain="move">Customers get exactly the chosen inbounds instead of their current ones (same protocol). Handy when you replace a server.</p>
     <p class="hint" data-explain="time">The time is added to what each customer has left. A customer whose time already ended starts again from now; one still waiting for the first connection gets a longer wait. Adding time doesn't use plan data.</p>
+    <p class="hint" data-explain="data">The data is added to each customer's limit and taken from the reseller's plan, like any edit. The preview shows the total per reseller.</p>
     <p class="hint" data-explain="enable">Customers can connect again.</p>
     <p class="hint" data-explain="disable">Customers can't connect until turned on again. Their data and time are kept.</p>
     <div class="dur" data-needs-time>
       <label class="suffix"><input name="days" type="number" inputmode="numeric" min="0" max="3650" value="{{.D.Days}}" aria-label="Days"><span>days</span></label>
       <label class="suffix"><input name="hours" type="number" inputmode="numeric" min="0" max="23" value="{{.D.Hours}}" aria-label="Hours"><span>hours</span></label>
+    </div>
+    <div class="dur dur-1" data-needs-data>
+      <label class="suffix"><input name="gb" type="number" inputmode="decimal" min="0.01" step="0.01" value="{{.D.GB}}" aria-label="Data to add"><span>GB</span></label>
     </div>
     <div class="choices" data-needs-inbounds>
       {{range .D.Choices}}<label class="choice"><input type="checkbox" name="pick" value="{{.ID}}"{{if has $p.D.Picked .ID}} checked{{end}}><span class="choice-body"><b>{{.Name}}</b><small><span class="proto">{{.Protocol}}</span> port {{.Port}}</small></span><span class="choice-tick">{{template "icon" "check"}}</span></label>
@@ -54,13 +58,14 @@
   {{if .D.Plan}}
   <section class="card">
     <header class="card-head"><h2>3. Preview</h2><span><span class="tag tag-success">{{.D.Changes}} will change</span> {{if .D.Skips}}<span class="tag tag-muted">{{sub (len .D.Plan) .D.Changes}} skipped</span>{{end}}</span></header>
+    {{range .D.Costs}}<p class="cost-line{{if .Short}} cost-short{{end}}">{{if .Free}}<b>{{.Owner}}</b>: {{gb .Need}} GB, no plan (admin).{{else}}<b>{{.Owner}}</b>'s plan: <b>{{gb .Need}} GB</b> needed, {{gb .Left}} GB left.{{if .Short}} Not enough: customers after the plan runs out will fail.{{end}}{{end}}</p>{{end}}
     {{if .D.Skips}}<ul class="skips">{{range $k, $v := .D.Skips}}<li><b>{{$v}}</b> {{t $k}}</li>{{end}}</ul>{{end}}
     <table class="table table-cards">
       <thead><tr><th>Customer</th><th>Now</th><th>After</th></tr></thead>
       <tbody>{{range .D.Plan}}<tr class="{{if ne .State "waiting"}}row-muted{{end}}">
         <td data-label="Customer">{{.Email}}{{if $p.User.IsAdmin}} <small class="muted">{{.Owner}}</small>{{end}}</td>
-        <td data-label="Now">{{if .AddSeconds}}Ends {{index $p.D.Was .CustomerID}}{{else if .Enable}}—{{else}}{{range $i, $id := .Before}}{{if $i}}, {{end}}{{index $p.D.Names $id}}{{end}}{{end}}</td>
-        <td data-label="After">{{if ne .State "waiting"}}<span class="muted">Skipped: {{t .Reason}}</span>{{else if .AddSeconds}}Ends <b>{{index $p.D.Ends .CustomerID}}</b>{{else if .Enable}}{{if deref .Enable}}On{{else}}Off{{end}}{{else}}{{range $i, $id := .After}}{{if $i}}, {{end}}<b>{{index $p.D.Names $id}}</b>{{end}}{{end}}</td>
+        <td data-label="Now">{{if .AddSeconds}}Ends {{index $p.D.Was .CustomerID}}{{else if .AddBytes}}{{index $p.D.Limits .CustomerID}}{{else if .Enable}}—{{else}}{{range $i, $id := .Before}}{{if $i}}, {{end}}{{index $p.D.Names $id}}{{end}}{{end}}</td>
+        <td data-label="After">{{if ne .State "waiting"}}<span class="muted">Skipped: {{t .Reason}}</span>{{else if .AddSeconds}}Ends <b>{{index $p.D.Ends .CustomerID}}</b>{{else if .AddBytes}}<b>{{index $p.D.NewLimits .CustomerID}}</b>{{else if .Enable}}{{if deref .Enable}}On{{else}}Off{{end}}{{else}}{{range $i, $id := .After}}{{if $i}}, {{end}}<b>{{index $p.D.Names $id}}</b>{{end}}{{end}}</td>
       </tr>{{end}}</tbody>
     </table>
     {{if .D.Changes}}<div class="row"><button class="btn btn-primary" name="stage" value="apply" data-busy>Apply to {{.D.Changes}} {{plural .D.Changes "customer" "customers"}}</button></div>{{end}}

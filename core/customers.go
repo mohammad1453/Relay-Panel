@@ -221,6 +221,104 @@ func (s *Service) AddTime(who Who, cid int64, seconds int64) error {
 	})
 }
 
+// AddData raises a customer's data limit (bulk changes); the extra data is
+// taken from the plan like any edit.
+func (s *Service) AddData(who Who, cid int64, bytes int64) error {
+	return s.change(who, cid, "customer_edit", func(owner *store.User, client map[string]any, inbounds []int, cur *xui.Record) ([]int, error) {
+		limit := xui.Num(cur.Raw["totalGB"])
+		if limit <= 0 {
+			return nil, Err("bulk_unlimited")
+		}
+		client["totalGB"] = limit + bytes
+		return inbounds, nil
+	})
+}
+
+// ResetUsage sets a customer's usage back to 0 in 3X-UI, so it can use its
+// whole data limit again. For a reseller's customer that is new data sold:
+// what was already used (at most the limit) is taken from the plan.
+func (s *Service) ResetUsage(who Who, cid int64) error {
+	c, owner, err := s.target(who, cid)
+	if err != nil {
+		return err
+	}
+	unlock := s.lock(c.Email)
+	defer unlock()
+	remote := s.Remote()
+	cur, err := remote.Client(c.Email)
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return ErrStatus("remote_missing", 409)
+	}
+	used, limit := cur.Up+cur.Down, xui.Num(cur.Raw["totalGB"])
+	if !cur.HasTraffic || used == 0 {
+		return Err("nothing_to_reset")
+	}
+	charge := int64(0)
+	if !owner.IsAdmin() && limit > 0 {
+		charge = min64(used, limit)
+	}
+	if charge > 0 {
+		err := s.Store.Update(func(d *store.Data) error {
+			o := d.User(owner.ID)
+			if o == nil || !o.Plan.Active(s.now()) {
+				return ErrStatus("plan_expired", 403)
+			}
+			if charge > o.Plan.Left() {
+				return Err("insufficient_quota")
+			}
+			o.Plan.Held += charge
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	sendErr := remote.ResetTraffic(c.Email, cur.InboundIDs)
+	after, readErr := remote.Client(c.Email)
+	done := readErr == nil && after != nil && after.HasTraffic && after.Up+after.Down < used
+	if sendErr == nil && !done && readErr != nil {
+		done = true // accepted, but the readback failed: trust the answer
+	}
+	s.Store.Update(func(d *store.Data) error {
+		o := d.User(owner.ID)
+		release(o, charge)
+		e := logged{Kind: "customer_reset", OwnerID: ownerOf(&owner), Customer: c.Email,
+			Changes: [][3]string{{"Used", GBText(used) + " GB", "0 GB"}}}
+		if !done {
+			e.Result, e.Reason = "failed", reasonText(firstErr(sendErr, readErr, Err("remote_rejected")))
+			if sendErr != nil {
+				e.Result = "refused"
+			}
+			e.Text = fmt.Sprintf("tried to reset the usage of customer **%s**; it didn't happen", c.Email)
+			s.record(d, &who, e)
+			return nil
+		}
+		if x := d.Customer(c.ID); x != nil && o != nil && charge > 0 {
+			o.Plan.Sold += charge
+			x.Paid += charge
+		}
+		e.Charge, e.Left = charge, left(o)
+		e.Text = fmt.Sprintf("reset the usage of customer **%s** (%s GB used → 0)", c.Email, GBText(used))
+		s.record(d, &who, e)
+		return nil
+	})
+	if !done {
+		return firstErr(sendErr, readErr, Err("remote_rejected"))
+	}
+	rec := after
+	if rec == nil || !rec.HasTraffic {
+		copy := *cur
+		copy.Up, copy.Down, copy.HasTraffic = 0, 0, true
+		rec = &copy
+	}
+	s.Live.put(c.Email, rec)
+	s.noteSeen(c.Email, rec)
+	return nil
+}
+
 // SetInbounds moves a customer to other inbounds (bulk changes).
 func (s *Service) SetInbounds(who Who, cid int64, ids []int) error {
 	return s.change(who, cid, "customer_edit", func(owner *store.User, client map[string]any, inbounds []int, cur *xui.Record) ([]int, error) {
@@ -231,6 +329,16 @@ func (s *Service) SetInbounds(who Who, cid int64, ids []int) error {
 // change runs one edit: read 3X-UI, change, hold the cost, send, then record
 // what 3X-UI really has afterwards.
 func (s *Service) change(who Who, cid int64, kind string, fn edit) error {
+	c, owner, err := s.target(who, cid)
+	if err != nil {
+		return err
+	}
+	return s.changeLocked(who, c, owner, kind, fn)
+}
+
+// target checks that who may change customer cid now and returns copies of
+// the customer and its owner.
+func (s *Service) target(who Who, cid int64) (store.Customer, store.User, error) {
 	var c store.Customer
 	var owner store.User
 	var err error
@@ -257,9 +365,10 @@ func (s *Service) change(who Who, cid int64, kind string, fn edit) error {
 			c, owner = *x, *o
 		}
 	})
-	if err != nil {
-		return err
-	}
+	return c, owner, err
+}
+
+func (s *Service) changeLocked(who Who, c store.Customer, owner store.User, kind string, fn edit) error {
 	unlock := s.lock(c.Email)
 	defer unlock()
 

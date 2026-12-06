@@ -79,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /customers/{id}/links", s.auth(s.customerLinks))
 	mux.HandleFunc("POST /customers/{id}/delete", s.auth(s.customerDelete))
 	mux.HandleFunc("POST /customers/{id}/toggle", s.auth(s.customerToggle))
+	mux.HandleFunc("POST /customers/{id}/reset", s.auth(s.customerReset))
 	mux.HandleFunc("GET /bulk", s.auth(s.bulkPage))
 	mux.HandleFunc("POST /bulk", s.auth(s.bulkStep))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.jobPage))

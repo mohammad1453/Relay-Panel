@@ -517,3 +517,22 @@ details.more[open] summary::before { transform: rotate(90deg); }
   .ev time { font-size: 12px; }
 }
 [data-needs-time] + .choices + .row, .dur + .choices[hidden] + .row { margin-top: 4px; }
+
+/* QR codes */
+.qr-box { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 14px; }
+.qr { width: min(240px, 70vw); height: auto; border-radius: 10px; border: 1px solid var(--border); background: #fff; }
+.qr-more { margin-top: 8px; }
+.qr-more summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; color: var(--accent); font-size: 13px; list-style: none; }
+.qr-more summary::-webkit-details-marker { display: none; }
+.qr-more summary .i { width: 15px; height: 15px; }
+.act.copied { color: var(--success); background: var(--success-soft); }
+.dur-1 { grid-template-columns: 1fr; max-width: 210px; }
+.cost-line { margin: 0 0 6px; padding: 8px 12px; border-radius: 8px; background: var(--surface-2); font-size: 13.5px; }
+.cost-short { background: var(--danger-soft); color: var(--danger); }
+#qr { scroll-margin-top: 90px; }
+@media (max-width: 640px) {
+  .head-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .head-actions > *, .head-actions form .btn { width: 100%; }
+  .changes td:first-child { width: 100px; overflow-wrap: normal; word-break: normal; hyphens: none; }
+}
+@media (max-width: 640px) { .head-actions > :only-child, .head-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; } }

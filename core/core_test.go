@@ -442,7 +442,7 @@ func TestBulkMove(t *testing.T) {
 	a := e.create("aa", "1")
 	b := e.create("bb", "1")
 	e.refresh()
-	plan, err := e.s.PlanBulk(e.reseller, []int64{a, b}, "move", []int{2}, 0)
+	plan, err := e.s.PlanBulk(e.reseller, []int64{a, b}, "move", []int{2}, BulkExtra{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -651,7 +651,7 @@ func TestBulkAddTime(t *testing.T) {
 	e := setup(t)
 	a, b := e.create("a1", "5"), e.create("b1", "5")
 	endA := e.s.Live.Client("a1").Expiry
-	plan, err := e.s.PlanBulk(e.reseller, []int64{a}, "time", nil, 7*86400)
+	plan, err := e.s.PlanBulk(e.reseller, []int64{a}, "time", nil, BulkExtra{Seconds: 7 * 86400})
 	if err != nil || len(plan) != 1 {
 		t.Fatalf("plan %v %d", err, len(plan))
 	}
@@ -696,5 +696,95 @@ func TestResellerPasswordsAreFreeAdminOnesAreNot(t *testing.T) {
 	if _, err := e.s.CreateReseller(e.admin, ResellerForm{Username: "empty", Password: "", Tag: "empty", Volume: "10",
 		Expires: e.now.Unix() + 86400, Inbounds: []int{1}}); err == nil {
 		t.Fatal("empty password accepted")
+	}
+}
+
+func TestResetUsageChargesWhatWasUsed(t *testing.T) {
+	e := setup(t)
+	id := e.create("ali", "10")
+	if err := e.s.ResetUsage(e.reseller, id); Code(err) != "nothing_to_reset" {
+		t.Fatalf("reset with no usage: %v", err)
+	}
+	e.panel.SetUsage("ali", gb(4))
+	e.refresh()
+	before := e.plan().Sold
+	if err := e.s.ResetUsage(e.reseller, id); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.s.Live.Client("ali"); rec.Up+rec.Down != 0 {
+		t.Fatalf("still used %d", rec.Up+rec.Down)
+	}
+	if got := e.plan().Sold - before; got != gb(4) {
+		t.Fatalf("charged %s GB, want 4", GBText(got))
+	}
+	if c := e.customer(id); c.Paid != gb(14) {
+		t.Fatalf("paid %s", GBText(c.Paid))
+	}
+	l := e.last("customer_reset")
+	if l.Charge != gb(4) || !hasChange(l, "Used", "4 GB", "0 GB") || l.IP != e.reseller.IP {
+		t.Fatalf("log %+v", l)
+	}
+	// Deleting right after gives back the whole limit: it was paid twice over.
+	e.s.DeleteCustomer(e.reseller, id)
+	if p := e.plan(); p.Sold != gb(4) {
+		t.Fatalf("after delete sold %s, want 4 (the data really used)", GBText(p.Sold))
+	}
+}
+
+func TestResetUsageNeedsPlanRoom(t *testing.T) {
+	e := setup(t)
+	id := e.create("big", "95")
+	e.panel.SetUsage("big", gb(50))
+	e.refresh()
+	if err := e.s.ResetUsage(e.reseller, id); Code(err) != "insufficient_quota" {
+		t.Fatalf("got %v", err)
+	}
+	if rec := e.s.Live.Client("big"); rec.Up+rec.Down != gb(50) {
+		t.Fatal("reset without paying")
+	}
+}
+
+func TestBulkAddDataChargesThePlan(t *testing.T) {
+	e := setup(t)
+	a := e.create("a1", "5")
+	before := e.plan().Sold
+	plan, err := e.s.PlanBulk(e.reseller, []int64{a}, "data", nil, BulkExtra{Bytes: gb(3)})
+	if err != nil || len(plan) != 1 || plan[0].State != "waiting" {
+		t.Fatalf("plan %v", err)
+	}
+	job, err := e.s.StartBulk(e.reseller, "data", plan, "Add data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		done := false
+		e.s.Store.Read(func(d *store.Data) { done = d.Job(job).Status == "finished" })
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := xui.Num(e.s.Live.Client("a1").Raw["totalGB"]); got != gb(8) {
+		t.Fatalf("limit %s", GBText(got))
+	}
+	if got := e.plan().Sold - before; got != gb(3) {
+		t.Fatalf("charged %s", GBText(got))
+	}
+}
+
+func TestLastOnlineFromXUIAndFromPulses(t *testing.T) {
+	e := setup(t)
+	e.create("ali", "10")
+	e.create("sara", "10")
+	e.panel.Seen = map[string]int64{"ali": 1_700_000_000_000}
+	e.refresh()
+	if got := e.s.Live.LastSeen("ali"); got != 1_700_000_000_000 {
+		t.Fatalf("ali last seen %d", got)
+	}
+	e.pulse()
+	e.panel.SetOnline("sara")
+	e.pulse()
+	if got := e.s.Live.LastSeen("sara"); got != e.now.UnixMilli() {
+		t.Fatalf("sara last seen %d, want now", got)
 	}
 }

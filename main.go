@@ -382,6 +382,8 @@ func demo(port int) error {
 	f := core.CustomerForm{Volume: "60", Enable: true, Comment: "paid for June", Time: "new", Seconds: 55 * 86400, Inbounds: []int{1, 2}}
 	svc.UpdateCustomer(sellerWho, ali, f)
 	panel.Online = []string{"ali-phone", "reza-tv"}
+	panel.Seen = map[string]int64{"maryam-laptop": now.Add(-25 * time.Minute).UnixMilli(), "sara-tablet": now.Add(-3 * time.Hour).UnixMilli(),
+		"home-pc": now.Add(-26 * time.Hour).UnixMilli()}
 	panel.Edit("reza-tv", map[string]any{"totalGB": float64(150 * store.GB), "comment": "VIP"})
 	svc.CreateRequest(core.Who{ID: small, IP: "203.0.113.40"}, "100", 30, "Many new customers this month")
 	svc.Login("ali-shop", "wrong-password-1", "203.0.113.99")

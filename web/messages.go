@@ -14,7 +14,7 @@ var messages = map[string]string{
 	"saved": "Changes saved.", "synced": "Sync finished.",
 	"customer_created": "Customer created. Usage and online status show up within a minute.",
 	"customer_waiting": "Sent to 3X-UI. Relay is confirming it; this usually takes under a minute.",
-	"customer_updated": "Customer updated.", "customer_deleted": "Customer deleted.",
+	"customer_updated": "Customer updated.", "customer_deleted": "Customer deleted.", "usage_reset": "Usage reset to 0.",
 	"accepted": "Relay now uses the values from 3X-UI.", "undone": "The previous values are back in 3X-UI.",
 	"marked_done": "Marked as done.", "still_waiting": "3X-UI does not show the change yet. Relay keeps checking.",
 	"change_cancelled": "The unfinished change was cancelled.",
@@ -82,6 +82,8 @@ var messages = map[string]string{
 	"xui_needs_https":         "3X-UI on another server needs an https:// address. If it runs on this server, use http://127.0.0.1:PORT/PATH/",
 	"bulk_nothing":            "Nothing to change for these customers.",
 	"bulk_none":               "Tick at least one customer.",
+	"nothing_to_reset":        "This customer hasn't used any data yet, so there is nothing to reset.",
+	"bulk_unlimited":          "has no data limit",
 	"invalid_log_days":        "Keep the log between 7 and 3650 days.",
 	"backup_failed":           "The backup could not be sent. Check the Telegram settings and try again.",
 

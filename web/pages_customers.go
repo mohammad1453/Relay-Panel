@@ -344,6 +344,14 @@ func (s *Server) customerDelete(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, back, "customer_deleted", "")
 }
 
+func (s *Server) customerReset(w http.ResponseWriter, r *http.Request) {
+	if err := s.svc.ResetUsage(who(r), pathID(r)); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	s.redirectBack(w, r, "usage_reset", "")
+}
+
 func (s *Server) customerToggle(w http.ResponseWriter, r *http.Request) {
 	on := r.PostFormValue("on") == "1"
 	if err := s.svc.SetEnabled(who(r), pathID(r), on); err != nil {
@@ -355,7 +363,7 @@ func (s *Server) customerToggle(w http.ResponseWriter, r *http.Request) {
 
 // ----- Bulk changes -------------------------------------------------------------------------------
 
-var bulkLabels = map[string]string{"add": "Add", "remove": "Remove", "move": "Move to", "enable": "Turn on", "disable": "Turn off", "time": "Add time:"}
+var bulkLabels = map[string]string{"add": "Add", "remove": "Remove", "move": "Move to", "enable": "Turn on", "disable": "Turn off", "time": "Add time:", "data": "Add data:"}
 
 func (s *Server) bulkPage(w http.ResponseWriter, r *http.Request) {
 	r.ParseForm()
@@ -366,6 +374,12 @@ func (s *Server) bulkPage(w http.ResponseWriter, r *http.Request) {
 func bulkSeconds(r *http.Request) int64 {
 	sec, _ := durationOf(r.Form.Get("days"), r.Form.Get("hours"))
 	return sec
+}
+
+// bulkExtra is the time or data the bulk page adds.
+func bulkExtra(r *http.Request) core.BulkExtra {
+	b, _ := core.Volume(r.Form.Get("gb"))
+	return core.BulkExtra{Seconds: bulkSeconds(r), Bytes: b}
 }
 
 func (s *Server) bulkStep(w http.ResponseWriter, r *http.Request) {
@@ -379,7 +393,7 @@ func (s *Server) bulkStep(w http.ResponseWriter, r *http.Request) {
 			err = core.Err("bulk_none")
 		} else {
 			var plan []*store.JobItem
-			plan, err = s.svc.PlanBulk(who(r), ids, action, picked, bulkSeconds(r))
+			plan, err = s.svc.PlanBulk(who(r), ids, action, picked, bulkExtra(r))
 			if err == nil {
 				summary := bulkLabels[action]
 				switch action {
@@ -391,6 +405,8 @@ func (s *Server) bulkStep(w http.ResponseWriter, r *http.Request) {
 					summary += " " + strings.Join(names, ", ")
 				case "time":
 					summary += " " + core.DurationText(bulkSeconds(r))
+				case "data":
+					summary += " " + core.GBText(bulkExtra(r).Bytes) + " GB"
 				}
 				var job string
 				if job, err = s.svc.StartBulk(who(r), action, plan, summary); err == nil {
@@ -440,7 +456,11 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 	if days == "" && hours == "" {
 		days = "30"
 	}
-	data := map[string]any{"Count": len(ids), "Action": action, "Picked": picked, "Filter": f, "PageError": errKey, "Days": days, "Hours": hours}
+	gbValue := r.Form.Get("gb")
+	if gbValue == "" {
+		gbValue = "10"
+	}
+	data := map[string]any{"Count": len(ids), "Action": action, "Picked": picked, "Filter": f, "PageError": errKey, "Days": days, "Hours": hours, "GB": gbValue}
 	supported := map[string]bool{}
 	for _, p := range s.svc.Remote().Protocols() {
 		supported[p] = true
@@ -476,7 +496,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 	if stage == "preview" && len(ids) == 0 {
 		data["PageError"] = "bulk_none"
 	} else if stage == "preview" {
-		plan, err := s.svc.PlanBulk(who(r), ids, action, picked, bulkSeconds(r))
+		plan, err := s.svc.PlanBulk(who(r), ids, action, picked, bulkExtra(r))
 		if err != nil {
 			data["PageError"] = core.Code(err)
 		} else {
@@ -493,6 +513,17 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 				names[ib.ID] = ib.Name
 			}
 			ends, was := map[int64]string{}, map[int64]string{}
+			limits, newLimits := map[int64]string{}, map[int64]string{}
+			if action == "data" {
+				for _, it := range plan {
+					if rec := s.svc.Live.Client(it.Email); rec != nil {
+						l := xui.Num(rec.Raw["totalGB"])
+						limits[it.CustomerID] = core.GBText(l) + " GB"
+						newLimits[it.CustomerID] = core.GBText(l+it.AddBytes) + " GB"
+					}
+				}
+			}
+			data["Limits"], data["NewLimits"] = limits, newLimits
 			if action == "time" {
 				for _, it := range plan {
 					if rec := s.svc.Live.Client(it.Email); rec != nil {
@@ -502,10 +533,48 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 				}
 			}
 			data["Was"] = was
+			if action == "data" {
+				data["Costs"] = s.bulkCosts(plan)
+			}
 			data["Plan"], data["Changes"], data["Skips"], data["Names"], data["Ends"] = plan, changes, skips, names, ends
 		}
 	}
 	s.render(w, r, status, "bulk.html", "Change many customers", data)
+}
+
+// BulkCost is what an "add data" bulk change takes from one reseller's plan.
+type BulkCost struct {
+	Owner       string
+	Need, Left  int64
+	Short, Free bool
+}
+
+func (s *Server) bulkCosts(plan []*store.JobItem) []BulkCost {
+	need := map[string]int64{}
+	var order []string
+	for _, it := range plan {
+		if it.State != "waiting" {
+			continue
+		}
+		if _, ok := need[it.Owner]; !ok {
+			order = append(order, it.Owner)
+		}
+		need[it.Owner] += it.AddBytes
+	}
+	var out []BulkCost
+	s.st.Read(func(d *store.Data) {
+		for _, name := range order {
+			c := BulkCost{Owner: name, Need: need[name]}
+			if u := d.UserByName(name); u != nil && u.IsAdmin() {
+				c.Free = true
+			} else if u != nil && u.Plan != nil {
+				c.Left = u.Plan.Left()
+				c.Short = c.Need > c.Left
+			}
+			out = append(out, c)
+		}
+	})
+	return out
 }
 
 // expiryAfterAdd shows the end of service after adding time (for the preview).

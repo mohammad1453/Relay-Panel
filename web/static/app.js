@@ -68,6 +68,20 @@
   // Selects that filter a list right away.
   $$('[data-autosubmit]').forEach(function (s) { s.addEventListener('change', function () { s.form.submit(); }); });
 
+  // Copy a text straight from a button (customer rows): data-copy-text.
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest && e.target.closest('[data-copy-text]');
+    if (!b) return;
+    var text = b.dataset.copyText, done = function () {
+      b.classList.add('copied'); b.title = 'Copied'; setTimeout(function () { b.classList.remove('copied'); b.title = 'Copy subscription link'; }, 1500);
+    };
+    var fallback = function () {
+      var t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', ''); t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (x) {} t.remove();
+    };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
+  });
+
   // Copy buttons.
   $$('[data-copy]').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -197,9 +211,11 @@
       var a = (actions.filter(function (r) { return r.checked; })[0] || {}).value;
       $$('[data-explain]').forEach(function (p) { p.hidden = p.dataset.explain !== a; });
       var need = $('[data-needs-inbounds]');
-      if (need) need.hidden = a === 'enable' || a === 'disable' || a === 'time';
+      if (need) need.hidden = a === 'enable' || a === 'disable' || a === 'time' || a === 'data';
       var needTime = $('[data-needs-time]');
       if (needTime) needTime.hidden = a !== 'time';
+      var needData = $('[data-needs-data]');
+      if (needData) needData.hidden = a !== 'data';
     };
     actions.forEach(function (r) { r.addEventListener('change', show); });
     show();

@@ -17,6 +17,12 @@ All notable changes to Relay are listed here. The format follows
 - Resellers may use **any password** and are no longer asked to change it at the first sign-in. The admin password still needs 12 characters.
 - The dashboard shows short one-line activity; the full details stay on the Activity page.
 
+- **QR codes** for the subscription link and every single config, and a QR icon on each customer row.
+- **Copy the subscription link** straight from the customer row.
+- **Reset usage** (row icon and customer page), like 3X-UI's "reset traffic". The data already used, at most the limit, is taken from the reseller's plan, because the customer can use the whole limit again.
+- **Add data** in Change many, charged to each reseller's plan; the preview shows the total per reseller and warns when a plan is short.
+- **Last online** on every customer ("Seen 25 minutes ago", "Never connected"), from 3X-UI and from Relay's own 10-second reads.
+
 ### Fixed
 - On phones, a reseller's Plan and Activity tabs no longer scroll the whole page sideways; activity details no longer break into narrow columns; the filter tabs show that they scroll.
 - At tablet width the customer list no longer runs off the screen.

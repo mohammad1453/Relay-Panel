@@ -15,15 +15,43 @@ type Live struct {
 	clients  map[string]*xui.Record
 	inbounds []store.Inbound
 	online   map[string]bool
-	at       int64  // time of the last good refresh
-	errCode  string // why the last refresh failed, "" when it worked
+	seen     map[string]int64 // last time each client was connected (ms)
+	at       int64            // time of the last good refresh
+	errCode  string           // why the last refresh failed, "" when it worked
 	errAt    int64
 	mode     string
 	version  string
 	ready    bool // at least one good refresh happened
 }
 
-func newLive() *Live { return &Live{clients: map[string]*xui.Record{}, online: map[string]bool{}} }
+func newLive() *Live {
+	return &Live{clients: map[string]*xui.Record{}, online: map[string]bool{}, seen: map[string]int64{}}
+}
+
+// LastSeen is when a client was last connected (ms), 0 when not known.
+func (l *Live) LastSeen(email string) int64 {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.seen[email]
+}
+
+// noteOnline remembers that these clients are connected now (call with l.mu held).
+func (l *Live) noteOnline(online map[string]bool, nowMS int64) {
+	for e := range online {
+		l.seen[e] = nowMS
+	}
+}
+
+// mergeSeen takes 3X-UI's last-online times, keeping the newer of the two.
+func (l *Live) mergeSeen(m map[string]int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for e, t := range m {
+		if t > l.seen[e] {
+			l.seen[e] = t
+		}
+	}
+}
 
 // Client is one client as 3X-UI last reported it, or nil.
 func (l *Live) Client(email string) *xui.Record {
