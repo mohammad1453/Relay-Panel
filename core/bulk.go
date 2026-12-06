@@ -8,12 +8,12 @@ import (
 )
 
 // BulkActions are the changes "Change many" can make.
-var BulkActions = []string{"add", "remove", "move", "enable", "disable"}
+var BulkActions = []string{"add", "remove", "move", "enable", "disable", "time"}
 
 // PlanBulk works out, for each customer, what a bulk change would do or why
 // it is skipped. Nothing is changed; this is the preview. It uses what 3X-UI
 // reported at the last refresh; each change reads 3X-UI again when it runs.
-func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int) ([]*store.JobItem, error) {
+func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int, seconds int64) ([]*store.JobItem, error) {
 	known := false
 	for _, a := range BulkActions {
 		known = known || a == action
@@ -22,6 +22,9 @@ func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int) ([
 		return nil, Err("invalid_input")
 	}
 	chosen = sortedUnique(chosen)
+	if action == "time" && (seconds < 3600 || seconds > MaxSeconds) {
+		return nil, Err("invalid_expiry")
+	}
 	single := s.Remote().SingleInbound()
 	if action == "add" || action == "remove" || action == "move" {
 		if len(chosen) == 0 {
@@ -68,6 +71,9 @@ func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int) ([
 				item.Owner = owner.Username
 			}
 			plan = append(plan, item)
+			if action == "time" {
+				item.AddSeconds = seconds
+			}
 			if item.Reason = s.bulkSkip(c, rec, owner, action, chosen, single, item); item.Reason != "" {
 				item.State = "skipped"
 			}
@@ -84,6 +90,12 @@ func (s *Service) bulkSkip(c *store.Customer, rec *xui.Record, owner *store.User
 		return "bulk_owner_suspended"
 	case !owner.IsAdmin() && !owner.Plan.Active(s.now()):
 		return "bulk_plan_expired"
+	}
+	if action == "time" {
+		if rec.Expiry == 0 {
+			return "bulk_never_ends"
+		}
+		return ""
 	}
 	if action == "enable" || action == "disable" {
 		on := action == "enable"
@@ -195,9 +207,12 @@ func (s *Service) runBulk(who Who, id string) {
 			continue
 		}
 		var err error
-		if it.Enable != nil {
+		switch {
+		case it.AddSeconds > 0:
+			err = s.AddTime(who, it.CustomerID, it.AddSeconds)
+		case it.Enable != nil:
 			err = s.SetEnabled(who, it.CustomerID, *it.Enable)
-		} else {
+		default:
 			err = s.SetInbounds(who, it.CustomerID, it.After)
 		}
 		state, reason := "done", ""

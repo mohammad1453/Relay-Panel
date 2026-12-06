@@ -40,6 +40,7 @@ type CustomerRow struct {
 	Created    int64
 	Paid       int64
 	ForcedOff  bool
+	RefundGB   int64 // what deleting it now would give back to the plan
 }
 
 // rowOf builds the view of one customer (call inside Store.Read).
@@ -70,6 +71,9 @@ func rowOf(d *store.Data, live *core.Live, c *store.Customer, now int64) Custome
 	}
 	r.SubLink = core.SubscriptionLink(d.Settings.SubURL, r.SubID)
 	r.State, r.Tone = customerState(r, now)
+	if !r.AdminOwned && r.Known && !(r.Expiry > 0 && r.Expiry <= now*1000) {
+		r.RefundGB = core.Refund(r.Limit, 0, r.Used, r.Paid)
+	}
 	return r
 }
 

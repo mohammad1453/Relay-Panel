@@ -41,24 +41,31 @@
   {{template "csrf" .}}<input type="hidden" name="stage" value="choose">
   <div class="selection" data-selection hidden><span><b data-selected-count>0</b> selected</span><button class="btn btn-sm">{{template "icon" "layers"}}<span>Change selected</span></button><button type="button" class="btn btn-sm btn-ghost" data-clear-selection>Clear</button></div>
   <div class="card flush">
-  <table class="table table-cards">
+  <table class="table table-cards table-acts">
     <thead><tr>
       <th class="pick"><input type="checkbox" data-select-all aria-label="Select all on this page"></th>
-      <th>Customer</th><th>Status</th><th>Usage</th><th>Ends</th>{{if .User.IsAdmin}}<th>Reseller</th>{{end}}<th>Inbounds</th>
+      <th class="th-acts">Actions</th><th class="th-on">On</th>
+      <th>Customer</th><th>Status</th><th>Usage</th><th>Ends</th>{{if .User.IsAdmin}}<th>Reseller</th>{{end}}<th class="col-wide">Inbounds</th>
     </tr></thead>
     <tbody>{{range .D.Rows}}
     <tr>
       <td class="pick"><input type="checkbox" name="ids" value="{{.ID}}" aria-label="Select {{.Email}}"></td>
-      <td data-label="Customer" data-live="n{{.ID}}"><a class="strong" href="{{u "/customers/"}}{{.ID}}">{{.Email}}</a>{{if .Online}} <span class="dot-online" title="Online"></span>{{end}}{{if .Comment}}<small class="sub">{{.Comment}}</small>{{end}}</td>
+      <td class="acts">{{if .Known}}<a class="act" href="{{u "/customers/"}}{{.ID}}/links" title="Links and subscription" aria-label="Links of {{.Email}}">{{template "icon" "link"}}</a>
+        <a class="act" href="{{u "/customers/"}}{{.ID}}/edit" title="Edit" aria-label="Edit {{.Email}}">{{template "icon" "edit"}}</a>{{end}}
+        <a class="act" href="{{u "/customers/"}}{{.ID}}" title="Details and history" aria-label="Details of {{.Email}}">{{template "icon" "info"}}</a>
+        <button class="act act-danger" form="del-{{.ID}}" title="Delete" aria-label="Delete {{.Email}}" data-ask="Delete {{.Email}}?{{if not .AdminOwned}}{{if .RefundGB}} About {{gb .RefundGB}} GB of unused data goes back to the plan.{{else}} No data goes back to the plan.{{end}}{{end}}">{{template "icon" "trash"}}</button></td>
+      <td class="on" data-live="t{{.ID}}">{{if .Known}}<label class="switch switch-sm" title="{{if .Enabled}}On: can connect{{else}}Off: can't connect{{end}}"><input type="checkbox" data-submit="tog-{{.ID}}"{{if .Enabled}} checked{{end}} aria-label="{{.Email}} can connect"><span class="switch-ui"></span></label>{{end}}</td>
+      <td class="title" data-label="Customer" data-live="n{{.ID}}"><a class="strong" href="{{u "/customers/"}}{{.ID}}">{{.Email}}</a>{{if .Online}} <span class="dot-online" title="Online"></span>{{end}}{{if .Comment}}<small class="sub">{{.Comment}}</small>{{end}}</td>
       <td data-label="Status" data-live="s{{.ID}}">{{template "tag" .}}</td>
       <td data-label="Usage" class="usage" data-live="u{{.ID}}"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Limit}} GB</span></span>{{template "bar" .Percent}}</td>
       <td data-label="Ends" data-live="e{{.ID}}"><span title="{{if gt .Expiry 0}}{{date (ms .Expiry)}}{{end}}">{{expiry .Expiry}}</span></td>
       {{if $p.User.IsAdmin}}<td data-label="Reseller">{{if .AdminOwned}}<span class="muted">Admin</span>{{else}}<a href="{{u "/resellers/"}}{{.OwnerID}}">{{.Owner}}</a>{{end}}</td>{{end}}
-      <td data-label="Inbounds"><span class="chips">{{range .Inbounds}}<span class="chip">{{.}}</span>{{end}}</span></td>
+      <td class="col-wide" data-label="Inbounds"><span class="chips">{{range .Inbounds}}<span class="chip">{{.}}</span>{{end}}</span></td>
     </tr>{{end}}</tbody>
   </table>
   </div>
 </form>
+{{range .D.Rows}}<form id="del-{{.ID}}" method="post" action="{{u "/customers/"}}{{.ID}}/delete" hidden>{{template "csrf" $p}}</form><form id="tog-{{.ID}}" method="post" action="{{u "/customers/"}}{{.ID}}/toggle" hidden>{{template "csrf" $p}}<input type="hidden" name="on" value="{{if .Enabled}}0{{else}}1{{end}}"></form>{{end}}
 <div class="pager">
   {{if gt .D.Page 1}}<a class="btn btn-sm" href="{{u "/customers"}}{{call .D.Query "page" (printf "%d" (add .D.Page -1))}}">Previous</a>{{end}}
   <span class="muted">Page {{.D.Page}}</span>

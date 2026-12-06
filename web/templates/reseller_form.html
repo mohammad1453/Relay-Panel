@@ -21,8 +21,8 @@
       <header class="card-head"><h2>Account</h2></header>
       <div class="grid-2 tight">
         <label class="field"><span>Username</span><input name="username" required autocomplete="off" autocapitalize="none" spellcheck="false" value="{{$v.Username}}"{{if eq .D.Field "username"}} aria-invalid="true"{{end}}>{{if eq .D.Field "username"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
-        <label class="field"><span>{{if $r}}New password <i>optional</i>{{else}}Password{{end}}</span><input name="password" type="password" autocomplete="new-password" minlength="12"{{if not $r}} required{{end}}{{if eq .D.Field "password"}} aria-invalid="true"{{end}}>
-          <small class="hint">{{if $r}}Leave empty to keep it. A new one must be changed at next sign-in.{{else}}At least 12 characters.{{end}}</small>{{if eq .D.Field "password"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
+        <label class="field"><span>{{if $r}}New password <i>optional</i>{{else}}Password{{end}}</span><input name="password" type="password" autocomplete="new-password"{{if not $r}} required{{end}}{{if eq .D.Field "password"}} aria-invalid="true"{{end}}>
+          <small class="hint">{{if $r}}Leave empty to keep it.{{else}}Any password the reseller can remember.{{end}}</small>{{if eq .D.Field "password"}}<p class="ferr">{{.Err}}</p>{{end}}</label>
       </div>
       {{if not $r}}
       <label class="field"><span>Group tag</span><input name="tag" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. ali-shop" value="{{$v.Tag}}"{{if eq .D.Field "tag"}} aria-invalid="true"{{end}}>
@@ -100,7 +100,7 @@
 </div>
 <section class="card">
   <header class="card-head"><h2>Plan movements</h2><a class="link" href="{{u "/activity"}}?reseller={{$r.ID}}">Full activity</a></header>
-  {{if .D.Moves}}<table class="table">
+  {{if .D.Moves}}<div class="table-wrap"><table class="table">
     <thead><tr><th>When</th><th>What</th><th>Customer</th><th class="num">Plan</th><th class="num">Left after</th></tr></thead>
     <tbody>{{range .D.Moves}}<tr>
       <td><span title="{{date .At}}">{{rel .At}}</span></td>
@@ -109,7 +109,7 @@
       <td class="num">{{if .Charge}}<span class="neg">−{{gb .Charge}} GB</span>{{end}}{{if .Refund}}<span class="pos">+{{gb .Refund}} GB</span>{{end}}</td>
       <td class="num">{{if .Left}}{{gb (deref64 .Left)}} GB{{end}}</td>
     </tr>{{end}}</tbody>
-  </table>
+  </table></div>
   {{else}}<div class="empty small">{{template "icon" "plan"}}<p>No movements yet.</p></div>{{end}}
 </section>
 {{end}}
@@ -117,14 +117,14 @@
 {{if and $r (eq .D.Tab "activity")}}
 <section class="card">
   <header class="card-head"><h2>Week by week</h2><span class="muted">last 8 weeks</span></header>
-  <table class="table">
+  <div class="table-wrap"><table class="table table-tight">
     <thead><tr><th>Week from</th><th class="num">Created</th><th class="num">Deleted</th><th class="num">Sold</th><th class="num">Returned</th><th class="num">Refused / failed</th><th class="num">Sign-ins</th><th class="num">Failed sign-ins</th></tr></thead>
     <tbody>{{range .D.Weeks}}<tr>
       <td>{{day .From}}</td><td class="num">{{.Created}}</td><td class="num">{{.Deleted}}</td>
       <td class="num">{{if .Sold}}{{gb .Sold}} GB{{else}}—{{end}}</td><td class="num">{{if .Refunded}}{{gb .Refunded}} GB{{else}}—{{end}}</td>
       <td class="num">{{if .Refused}}<span class="neg">{{.Refused}}</span>{{else}}0{{end}}</td><td class="num">{{.SignIns}}</td><td class="num">{{if .Failures}}<span class="neg">{{.Failures}}</span>{{else}}0{{end}}</td>
     </tr>{{end}}</tbody>
-  </table>
+  </table></div>
 </section>
 <section class="card">
   <header class="card-head"><h2>Everything {{$r.Username}} did, and what happened to their customers</h2>

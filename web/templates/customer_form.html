@@ -29,22 +29,33 @@
       <label class="field"><span>Data limit</span>
         <span class="suffix"><input id="volume" name="volume" type="number" inputmode="decimal" min="0.01" step="0.01" required value="{{$v.Volume}}"
           data-left="{{if not .D.AdminOwned}}{{gb .D.Left}}{{end}}" data-current="{{if .D.C}}{{gb .D.C.Limit}}{{else}}0{{end}}"{{if eq .D.Field "volume"}} aria-invalid="true"{{end}}><span>GB</span></span>
-        <span class="quick">{{range (list 10 20 50 100)}}<button type="button" class="chip-btn" data-fill="volume" data-value="{{.}}">{{.}} GB</button>{{end}}</span>
+        <span class="quick"><button type="button" class="chip-btn chip-test" data-fill="volume" data-value="0.5">500 MB test</button>{{range (list 1 2 5 10 20 30 50 75 100 150 200)}}<button type="button" class="chip-btn" data-fill="volume" data-value="{{.}}">{{.}} GB</button>{{end}}</span>
         {{if eq .D.Field "volume"}}<p class="ferr">{{.Err}}</p>{{end}}
         <p class="ferr" id="quota-warn" hidden>Not enough data left in the plan for this.</p>
       </label>
-      <label class="switch"><input type="checkbox" name="first_use" id="first-use"{{if $v.FirstUse}} checked{{end}}><span class="switch-ui"></span><span>Count days from the first connection</span></label>
-      <div class="field" data-show-when="fixed">
-        <label for="expiry">End date</label>
-        <input id="expiry" name="expiry" type="datetime-local" value="{{$v.Expiry}}"{{if eq .D.Field "expiry"}} aria-invalid="true"{{end}}>
-        <span class="quick">{{range (list 30 60 90)}}<button type="button" class="chip-btn" data-add-days="{{.}}" data-target="expiry">+{{.}} days</button>{{end}}</span>
+
+      <div class="field" data-time-box data-current-end="{{if .D.C}}{{.D.CurrentEnd}}{{end}}">
+        <span class="label">Time</span>
+        {{if .D.C}}
+        <p class="now-line">{{template "icon" "clock"}}<span>{{.D.Current}}</span></p>
+        <div class="seg seg-3">
+          {{range (pairs "keep" "Keep as it is" "new" "Set new time" "add" "Add time")}}
+          <label class="seg-item"><input type="radio" name="time" value="{{index . 0}}"{{if eq (index . 0) $v.Time}} checked{{end}} data-time-mode><span>{{index . 1}}</span></label>{{end}}
+        </div>
+        {{else}}<input type="hidden" name="time" value="new">{{end}}
+        <div class="time-fields" data-time-fields>
+          <div class="dur">
+            <label class="suffix"><input id="days" name="days" type="number" inputmode="numeric" min="0" max="3650" value="{{$v.Days}}" aria-label="Days"{{if eq .D.Field "expiry"}} aria-invalid="true"{{end}}><span>days</span></label>
+            <label class="suffix"><input id="hours" name="hours" type="number" inputmode="numeric" min="0" max="23" value="{{$v.Hours}}" aria-label="Hours"{{if eq .D.Field "expiry"}} aria-invalid="true"{{end}}><span>hours</span></label>
+          </div>
+          <span class="quick">{{range (list 1 3 7 14 30 60 90 180 365)}}<button type="button" class="chip-btn" data-days="{{.}}">{{if eq . 1}}1 day{{else}}{{.}} days{{end}}</button>{{end}}</span>
+          <span class="quick"><span class="quick-label">Test:</span>{{range (list 1 3 6 12)}}<button type="button" class="chip-btn chip-test" data-hours="{{.}}">{{.}} {{if eq . 1}}hour{{else}}hours{{end}}</button>{{end}}</span>
+          {{if .D.CanWait}}<label class="switch" data-wait-box><input type="checkbox" name="first_use" id="first-use"{{if $v.FirstUse}} checked{{end}}><span class="switch-ui"></span><span>Start at the first connection</span></label>
+          {{else if .D.C}}<p class="hint">This customer has already connected, so new time starts now.</p>{{end}}
+          <p class="ends-preview" id="ends-preview" aria-live="polite"></p>
+        </div>
+        {{if eq .D.Field "expiry"}}<p class="ferr">{{.Err}}</p>{{end}}
       </div>
-      <div class="field" data-show-when="first-use">
-        <label for="days">Valid for</label>
-        <span class="suffix"><input id="days" name="days" type="number" min="1" max="3650" value="{{$v.Days}}"><span>days</span></span>
-        <span class="quick">{{range (list 30 60 90)}}<button type="button" class="chip-btn" data-fill="days" data-value="{{.}}">{{.}} days</button>{{end}}</span>
-      </div>
-      {{if eq .D.Field "expiry"}}<p class="ferr">{{.Err}}</p>{{end}}
     </section>
 
     <section class="card">

@@ -13,17 +13,24 @@
 </form>
 {{if .D.Rows}}
 <div class="card flush">
-<table class="table table-cards">
-  <thead><tr><th>Reseller</th><th>Plan</th><th>Ends</th><th class="num">Customers</th><th>Last sign-in</th></tr></thead>
+<table class="table table-cards table-acts">
+  <thead><tr><th class="th-acts">Actions</th><th class="th-on">On</th><th>Reseller</th><th>Plan</th><th>Ends</th><th class="num">Customers</th><th class="col-wide">Last sign-in</th></tr></thead>
   <tbody data-live="rows">{{range .D.Rows}}
   <tr>
-    <td data-label="Reseller"><a class="strong" href="{{u "/resellers/"}}{{.ID}}">{{.Username}}</a> {{if .Suspended}}<span class="tag tag-muted">Suspended</span>{{else if not .Active}}<span class="tag tag-danger">Plan ended</span>{{end}}<small class="sub">Group {{.Tag}}</small></td>
+    <td class="acts"><a class="act" href="{{u "/resellers/"}}{{.ID}}" title="Edit" aria-label="Edit {{.Username}}">{{template "icon" "edit"}}</a>
+      <a class="act" href="{{u "/customers"}}?owner={{.ID}}" title="Their customers" aria-label="Customers of {{.Username}}">{{template "icon" "users"}}</a>
+      <a class="act" href="{{u "/resellers/"}}{{.ID}}?tab=plan" title="Plan: add data or time" aria-label="Plan of {{.Username}}">{{template "icon" "plan"}}</a>
+      <a class="act" href="{{u "/resellers/"}}{{.ID}}?tab=activity" title="Activity" aria-label="Activity of {{.Username}}">{{template "icon" "activity"}}</a>
+      <button class="act act-danger" form="rdel-{{.ID}}" title="Delete" aria-label="Delete {{.Username}}" data-ask="Delete reseller {{.Username}} and {{if eq .Customers 1}}their 1 customer{{else}}all {{.Customers}} of their customers{{end}}? Their customers are removed from 3X-UI. This can't be undone.">{{template "icon" "trash"}}</button></td>
+    <td class="on"><label class="switch switch-sm" title="{{if .Suspended}}Suspended: can't sign in, customers are off{{else}}Active{{end}}"><input type="checkbox" data-submit="rsus-{{.ID}}"{{if not .Suspended}} checked{{end}} aria-label="{{.Username}} is active" data-ask-off="Suspend {{.Username}}? They are signed out and their {{.Customers}} {{plural .Customers "customer is" "customers are"}} turned off until you turn this back on."><span class="switch-ui"></span></label></td>
+    <td class="title" data-label="Reseller"><a class="strong" href="{{u "/resellers/"}}{{.ID}}">{{.Username}}</a> {{if .Suspended}}<span class="tag tag-muted">Suspended</span>{{else if not .Active}}<span class="tag tag-danger">Plan ended</span>{{end}}<small class="sub">Group {{.Tag}}</small></td>
     <td data-label="Plan" class="usage"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Plan.Size}} GB</span></span>{{template "bar" .Percent}}</td>
     <td data-label="Ends">{{if .HasPlan}}<span title="{{date .Plan.Expires}}">{{rel .Plan.Expires}}</span>{{else}}—{{end}}</td>
     <td data-label="Customers" class="num">{{.Customers}}{{if .Online}} <small class="muted">({{.Online}} online)</small>{{end}}</td>
-    <td data-label="Last sign-in"><span class="muted">{{rel .LastLogin}}</span></td>
+    <td class="col-wide" data-label="Last sign-in"><span class="muted">{{rel .LastLogin}}</span></td>
   </tr>{{end}}</tbody>
 </table>
 </div>
+{{range .D.Rows}}<form id="rdel-{{.ID}}" method="post" action="{{u "/resellers/"}}{{.ID}}/delete" hidden>{{template "csrf" $p}}</form><form id="rsus-{{.ID}}" method="post" action="{{u "/resellers/"}}{{.ID}}/suspend" hidden>{{template "csrf" $p}}<input type="hidden" name="suspend" value="{{if .Suspended}}0{{else}}1{{end}}"></form>{{end}}
 {{else}}<div class="card">{{template "empty" dict "Icon" "briefcase" "Text" "No resellers here yet." "Href" "/resellers/new" "Button" "New reseller"}}</div>{{end}}
 {{end}}

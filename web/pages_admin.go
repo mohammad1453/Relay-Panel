@@ -251,6 +251,21 @@ func (s *Server) resellerAdjust(w http.ResponseWriter, r *http.Request) {
 	s.redirect(w, r, "/resellers/"+strconv.FormatInt(uid, 10)+"?tab=plan", "plan_changed", "")
 }
 
+// resellerSuspend is the on/off switch in the resellers list.
+func (s *Server) resellerSuspend(w http.ResponseWriter, r *http.Request) {
+	uid := pathID(r)
+	suspend := r.PostFormValue("suspend") == "1"
+	if err := s.svc.SetSuspended(who(r), uid, suspend); err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	if suspend {
+		s.sessions.dropUser(uid)
+	}
+	go s.svc.Refresh() // turns their customers off or back on in 3X-UI
+	s.redirectBack(w, r, "saved", "")
+}
+
 func (s *Server) resellerDelete(w http.ResponseWriter, r *http.Request) {
 	uid := pathID(r)
 	failed, err := s.svc.DeleteReseller(who(r), uid)

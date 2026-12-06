@@ -371,7 +371,7 @@ func demo(port int) error {
 	}
 	for _, c := range samples {
 		who := core.Who{ID: c.owner, IP: "198.51.100.23"}
-		if _, err := svc.CreateCustomer(who, core.CustomerForm{Email: c.name, Volume: c.gb, Enable: true, Expiry: now.Add(time.Duration(c.days) * 24 * time.Hour).UnixMilli(), Inbounds: []int{c.ib}}); err == nil {
+		if _, err := svc.CreateCustomer(who, core.CustomerForm{Email: c.name, Volume: c.gb, Enable: true, Seconds: int64(c.days) * 86400, Inbounds: []int{c.ib}}); err == nil {
 			panel.SetUsage(c.name, int64(c.used*float64(store.GB)))
 		}
 	}
@@ -379,7 +379,7 @@ func demo(port int) error {
 	sellerWho := core.Who{ID: seller, IP: "198.51.100.23"}
 	var ali int64
 	st.Read(func(d *store.Data) { ali = d.CustomerByEmail("ali-phone").ID })
-	f := core.CustomerForm{Volume: "60", Enable: true, Comment: "paid for June", Expiry: now.Add(55 * 24 * time.Hour).UnixMilli(), Inbounds: []int{1, 2}}
+	f := core.CustomerForm{Volume: "60", Enable: true, Comment: "paid for June", Time: "new", Seconds: 55 * 86400, Inbounds: []int{1, 2}}
 	svc.UpdateCustomer(sellerWho, ali, f)
 	panel.Online = []string{"ali-phone", "reza-tv"}
 	panel.Edit("reza-tv", map[string]any{"totalGB": float64(150 * store.GB), "comment": "VIP"})

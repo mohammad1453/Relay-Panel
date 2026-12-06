@@ -175,7 +175,8 @@ type JobItem struct {
 	Before     []int  `json:"before"`
 	After      []int  `json:"after"`
 	Enable     *bool  `json:"enable,omitempty"`
-	State      string `json:"state"` // waiting, done, skipped, failed
+	AddSeconds int64  `json:"add,omitempty"` // bulk "add time"
+	State      string `json:"state"`         // waiting, done, skipped, failed
 	Reason     string `json:"reason"`
 }
 

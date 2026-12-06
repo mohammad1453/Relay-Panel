@@ -83,7 +83,7 @@ func (e *env) customer(id int64) *store.Customer {
 }
 
 func (e *env) form(gb string) CustomerForm {
-	return CustomerForm{Volume: gb, Enable: true, Expiry: (e.now.Unix() + 10*86400) * 1000, Inbounds: []int{1}}
+	return CustomerForm{Volume: gb, Enable: true, Time: "new", Seconds: 10 * 86400, Inbounds: []int{1}}
 }
 
 func (e *env) create(name, gb string) int64 {
@@ -253,7 +253,7 @@ func TestAdminDeleteAlsoRefunds(t *testing.T) {
 
 func TestFirstUseNeverConnectedIsRefunded(t *testing.T) {
 	e := setup(t)
-	id, err := e.s.CreateCustomer(e.reseller, CustomerForm{Email: "new", Volume: "20", Enable: true, FirstUse: true, Days: 30, Inbounds: []int{1}})
+	id, err := e.s.CreateCustomer(e.reseller, CustomerForm{Email: "new", Volume: "20", Enable: true, FirstUse: true, Seconds: 30 * 86400, Inbounds: []int{1}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestBulkMove(t *testing.T) {
 	a := e.create("aa", "1")
 	b := e.create("bb", "1")
 	e.refresh()
-	plan, err := e.s.PlanBulk(e.reseller, []int64{a, b}, "move", []int{2})
+	plan, err := e.s.PlanBulk(e.reseller, []int64{a, b}, "move", []int{2}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,5 +605,96 @@ func TestPulseFallsBackWhenQuickReadBreaks(t *testing.T) {
 	e.pulse()
 	if rec := e.s.Live.Client("ali"); rec.Up+rec.Down != gb(4) || e.s.Live.Status().Failing {
 		t.Fatalf("usage %d failing %v", rec.Up+rec.Down, e.s.Live.Status().Failing)
+	}
+}
+
+func TestTimeKeepNewAddAndFirstUseAfterConnecting(t *testing.T) {
+	e := setup(t)
+	id := e.create("ali", "10") // ends in 10 days
+	end := e.s.Live.Client("ali").Expiry
+	keep := e.form("12")
+	keep.Time = "keep"
+	if err := e.s.UpdateCustomer(e.reseller, id, keep); err != nil || e.s.Live.Client("ali").Expiry != end {
+		t.Fatalf("keep moved the end: %v", err)
+	}
+	add := e.form("12")
+	add.Time, add.Seconds = "add", 3*3600
+	if err := e.s.UpdateCustomer(e.reseller, id, add); err != nil || e.s.Live.Client("ali").Expiry != end+3*3600*1000 {
+		t.Fatalf("add: %v %d", err, e.s.Live.Client("ali").Expiry-end)
+	}
+	// Already connected: "start at first connection" means from now, no error.
+	e.panel.SetUsage("ali", gb(1))
+	e.refresh()
+	again := e.form("12")
+	again.Time, again.Seconds, again.FirstUse = "new", 2*86400+5*3600, true
+	if err := e.s.UpdateCustomer(e.reseller, id, again); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.s.Live.Client("ali").Expiry; got != e.now.UnixMilli()+(2*86400+5*3600)*1000 {
+		t.Fatalf("expiry %d", got)
+	}
+	// Never connected: waits for the first connection; hours are kept.
+	wid, err := e.s.CreateCustomer(e.reseller, CustomerForm{Email: "test", Volume: "0.5", Enable: true, FirstUse: true, Seconds: 3 * 3600, Inbounds: []int{1}})
+	if err != nil || e.s.Live.Client("test").Expiry != -3*3600*1000 {
+		t.Fatalf("first use: %v", err)
+	}
+	add.Volume = "0.5"
+	if err := e.s.UpdateCustomer(e.reseller, wid, add); err != nil || e.s.Live.Client("test").Expiry != -6*3600*1000 {
+		t.Fatalf("add to waiting: %v %d", err, e.s.Live.Client("test").Expiry)
+	}
+	if _, err := e.s.CreateCustomer(e.reseller, CustomerForm{Email: "tiny", Volume: "1", Enable: true, Seconds: 1800, Inbounds: []int{1}}); Code(err) != "invalid_expiry" {
+		t.Fatalf("30 minutes accepted: %v", err)
+	}
+}
+
+func TestBulkAddTime(t *testing.T) {
+	e := setup(t)
+	a, b := e.create("a1", "5"), e.create("b1", "5")
+	endA := e.s.Live.Client("a1").Expiry
+	plan, err := e.s.PlanBulk(e.reseller, []int64{a}, "time", nil, 7*86400)
+	if err != nil || len(plan) != 1 {
+		t.Fatalf("plan %v %d", err, len(plan))
+	}
+	job, err := e.s.StartBulk(e.reseller, "time", plan, "Add time")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		done := false
+		e.s.Store.Read(func(d *store.Data) { done = d.Job(job).Status == "finished" })
+		if done {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := e.s.Live.Client("a1").Expiry; got != endA+7*86400*1000 {
+		t.Fatalf("a1 end moved by %d", got-endA)
+	}
+	if e.customer(b) == nil || e.s.Live.Client("b1").Expiry != endA {
+		t.Fatal("b1 was not picked but changed")
+	}
+}
+
+func TestResellerPasswordsAreFreeAdminOnesAreNot(t *testing.T) {
+	e := setup(t)
+	id, err := e.s.CreateReseller(e.admin, ResellerForm{Username: "easy", Password: "1234", Tag: "easy", Volume: "10",
+		Expires: e.now.Unix() + 86400, Inbounds: []int{1}})
+	if err != nil {
+		t.Fatalf("short reseller password refused: %v", err)
+	}
+	e.s.Store.Read(func(d *store.Data) {
+		if d.User(id).MustChange {
+			t.Fatal("reseller must change the password at first sign-in")
+		}
+	})
+	if err := e.s.ChangePassword(Who{ID: id}, "1234", "a"); err != nil {
+		t.Fatalf("one-letter reseller password refused: %v", err)
+	}
+	if err := e.s.ChangePassword(e.admin, testPassword, "short"); Code(err) != "admin_password_policy" {
+		t.Fatalf("short admin password: %v", err)
+	}
+	if _, err := e.s.CreateReseller(e.admin, ResellerForm{Username: "empty", Password: "", Tag: "empty", Volume: "10",
+		Expires: e.now.Unix() + 86400, Inbounds: []int{1}}); err == nil {
+		t.Fatal("empty password accepted")
 	}
 }

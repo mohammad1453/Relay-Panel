@@ -265,13 +265,20 @@ func ResetPassword(username string) error {
 	if u == nil {
 		return fmt.Errorf("there is no user %q", username)
 	}
-	pass := askSecret("New password for " + u.Username + " (12 characters or more)")
-	hash, err := core.HashPassword(pass)
+	hint, check := "", core.HashPassword
+	if u.IsAdmin() {
+		hint, check = " (12 characters or more)", core.HashAdminPassword
+	}
+	pass := askSecret("New password for " + u.Username + hint)
+	hash, err := check(pass)
 	if err != nil {
-		return errors.New("use 12 to 256 characters")
+		if u.IsAdmin() {
+			return errors.New("use 12 to 256 characters")
+		}
+		return errors.New("use 1 to 256 characters")
 	}
 	run("systemctl", "stop", Service)
-	u.PasswordHash, u.MustChange, u.Suspended = hash, true, false
+	u.PasswordHash, u.MustChange, u.Suspended = hash, u.IsAdmin(), false
 	out, _ := json.MarshalIndent(d, "", " ")
 	err = store.WriteFile(DataFile, out, 0o600)
 	run("chown", User+":"+User, DataFile)

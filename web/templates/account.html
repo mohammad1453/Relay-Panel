@@ -3,10 +3,10 @@
 <div class="grid-2">
 <section class="card">
   <header class="card-head"><h2>Change password</h2></header>
-  {{if .User.MustChange}}<div class="callout callout-info">{{template "icon" "user"}}<div>Please choose your own password before you continue.</div></div>{{end}}
+  {{if and .User.MustChange .User.IsAdmin}}<div class="callout callout-info">{{template "icon" "user"}}<div>Please choose your own password before you continue.</div></div>{{end}}
   <form method="post" action="{{u "/account/password"}}" class="stack">{{template "csrf" .}}
-    <label class="field"><span>Current password</span><input name="current_password" type="password" autocomplete="current-password" required{{if eq .D.Field "wrong_password"}} aria-invalid="true"{{end}}></label>
-    <label class="field"><span>New password</span><input name="new_password" type="password" autocomplete="new-password" minlength="12" required{{if eq .D.Field "password_policy"}} aria-invalid="true"{{end}}><small class="hint">At least 12 characters. Other devices are signed out.</small></label>
+    <label class="field"><span>Current password</span><input name="current_password" type="password" autocomplete="current-password" required{{if eq .D.PageError "wrong_password"}} aria-invalid="true"{{end}}></label>
+    <label class="field"><span>New password</span><input name="new_password" type="password" autocomplete="new-password"{{if .User.IsAdmin}} minlength="12"{{end}} required{{if and (eq .D.Field "password") (ne .D.PageError "wrong_password")}} aria-invalid="true"{{end}}><small class="hint">{{if .User.IsAdmin}}At least 12 characters. {{end}}Other devices are signed out.</small></label>
     <div><button class="btn btn-primary" data-busy>Change password</button></div>
   </form>
 </section>

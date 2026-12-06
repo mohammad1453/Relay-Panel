@@ -185,7 +185,7 @@ func Install(restore string) error {
 		name := ask("Admin username", "admin")
 		for {
 			pass := askSecret("Admin password (12 characters or more)")
-			hash, err := core.HashPassword(pass)
+			hash, err := core.HashAdminPassword(pass)
 			if err != nil {
 				warn("Use 12 to 256 characters.")
 				continue
