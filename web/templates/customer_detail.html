@@ -10,7 +10,7 @@
     <a class="btn" href="{{u "/customers/"}}{{$c.ID}}/links">{{template "icon" "qr"}}<span>QR and links</span></a>
     {{if .D.Writable}}
     <form method="post" action="{{u "/customers/"}}{{$c.ID}}/toggle">{{template "csrf" .}}<input type="hidden" name="on" value="{{if $c.Enabled}}0{{else}}1{{end}}"><button class="btn" data-busy>{{if $c.Enabled}}Turn off{{else}}Turn on{{end}}</button></form>
-    {{if gt $c.Used 0}}<form method="post" action="{{u "/customers/"}}{{$c.ID}}/reset">{{template "csrf" .}}<button class="btn" data-ask="Reset the usage of {{$c.Email}} to 0?{{if and (not $c.AdminOwned) (gt $c.Limit 0)}} The {{gb $c.Used}} GB already used is taken from the plan.{{end}}" data-busy>{{template "icon" "undo"}}<span>Reset usage</span></button></form>{{end}}
+    {{if and (gt $c.Used 0) (ne $c.State "expired")}}<form method="post" action="{{u "/customers/"}}{{$c.ID}}/reset">{{template "csrf" .}}<button class="btn" data-ask="Reset the usage of {{$c.Email}} to 0?{{if and (not $c.AdminOwned) (gt $c.Limit 0)}} The {{gb $c.Used}} GB already used is taken from the plan.{{end}}" data-busy>{{template "icon" "undo"}}<span>Reset usage</span></button></form>{{end}}
     <a class="btn btn-primary" href="{{u "/customers/"}}{{$c.ID}}/edit">{{template "icon" "edit"}}<span>Edit</span></a>
     {{end}}
   </div>{{end}}

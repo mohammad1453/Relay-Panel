@@ -256,6 +256,9 @@ func (s *Service) ResetUsage(who Who, cid int64) error {
 	if !cur.HasTraffic || used == 0 {
 		return Err("nothing_to_reset")
 	}
+	if cur.Expiry > 0 && cur.Expiry <= s.nowMS() {
+		return Err("reset_expired") // the data would be paid for but couldn't be used
+	}
 	charge := int64(0)
 	if !owner.IsAdmin() && limit > 0 {
 		charge = min64(used, limit)

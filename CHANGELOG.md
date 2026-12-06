@@ -19,7 +19,7 @@ All notable changes to Relay are listed here. The format follows
 
 - **QR codes** for the subscription link and every single config, and a QR icon on each customer row.
 - **Copy the subscription link** straight from the customer row.
-- **Reset usage** (row icon and customer page), like 3X-UI's "reset traffic". The data already used, at most the limit, is taken from the reseller's plan, because the customer can use the whole limit again.
+- **Reset usage** (row icon and customer page), like 3X-UI's "reset traffic". The data already used, at most the limit, is taken from the reseller's plan, because the customer can use the whole limit again. It is refused for customers whose time has ended (add time first).
 - **Add data** in Change many, charged to each reseller's plan; the preview shows the total per reseller and warns when a plan is short.
 - **Last online** on every customer ("Seen 25 minutes ago", "Never connected"), from 3X-UI and from Relay's own 10-second reads.
 

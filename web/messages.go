@@ -82,6 +82,7 @@ var messages = map[string]string{
 	"xui_needs_https":         "3X-UI on another server needs an https:// address. If it runs on this server, use http://127.0.0.1:PORT/PATH/",
 	"bulk_nothing":            "Nothing to change for these customers.",
 	"bulk_none":               "Tick at least one customer.",
+	"reset_expired":           "This customer's time has ended. Add time first, then reset the usage.",
 	"nothing_to_reset":        "This customer hasn't used any data yet, so there is nothing to reset.",
 	"bulk_unlimited":          "has no data limit",
 	"invalid_log_days":        "Keep the log between 7 and 3650 days.",

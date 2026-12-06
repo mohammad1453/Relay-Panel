@@ -788,3 +788,27 @@ func TestLastOnlineFromXUIAndFromPulses(t *testing.T) {
 		t.Fatalf("sara last seen %d, want now", got)
 	}
 }
+
+func TestResetRefusedWhenTimeEnded(t *testing.T) {
+	e := setup(t)
+	id := e.create("old", "10")
+	e.panel.SetUsage("old", gb(10))
+	e.panel.Edit("old", map[string]any{"expiryTime": float64(e.now.Add(-time.Hour).UnixMilli())})
+	e.refresh()
+	before := e.plan().Sold
+	if err := e.s.ResetUsage(e.reseller, id); Code(err) != "reset_expired" {
+		t.Fatalf("got %v", err)
+	}
+	if e.plan().Sold != before {
+		t.Fatal("charged anyway")
+	}
+	// After adding time the reset works.
+	f := e.form("10")
+	f.Time, f.Seconds = "add", 30*86400
+	if err := e.s.UpdateCustomer(e.reseller, id, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.s.ResetUsage(e.reseller, id); err != nil {
+		t.Fatalf("reset after adding time: %v", err)
+	}
+}

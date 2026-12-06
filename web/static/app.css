@@ -536,3 +536,4 @@ details.more[open] summary::before { transform: rotate(90deg); }
   .changes td:first-child { width: 100px; overflow-wrap: normal; word-break: normal; hyphens: none; }
 }
 @media (max-width: 640px) { .head-actions > :only-child, .head-actions > :last-child:nth-child(odd) { grid-column: 1 / -1; } }
+.act-off { opacity: .35; cursor: not-allowed; }
