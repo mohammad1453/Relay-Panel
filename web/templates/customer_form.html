@@ -60,12 +60,12 @@
 
     <section class="card">
       <header class="card-head"><h2>Inbounds</h2></header>
-      <p class="muted">{{if .D.Single}}Pick one inbound (your 3X-UI allows one per customer).{{else}}Pick one or more. They must all use the same protocol.{{end}}</p>
+      <p class="muted">Pick one or more. They must all use the same protocol.</p>
       {{if eq .D.Field "inbounds"}}<p class="ferr">{{.Err}}</p>{{end}}
       <div class="choices" data-inbounds>
         {{range .D.Choices}}
         <label class="choice{{if not .Enabled}} choice-off{{end}}">
-          <input type="{{if $p.D.Single}}radio{{else}}checkbox{{end}}" name="inbounds" value="{{.ID}}" data-protocol="{{.Protocol}}"{{if has $v.Inbounds .ID}} checked{{end}}>
+          <input type="checkbox" name="inbounds" value="{{.ID}}" data-protocol="{{.Protocol}}"{{if has $v.Inbounds .ID}} checked{{end}}>
           <span class="choice-body"><b>{{.Name}}</b><small><span class="proto">{{.Protocol}}</span> port {{.Port}}{{if not .Enabled}} · off in 3X-UI{{end}}</small></span>
           <span class="choice-tick">{{template "icon" "check"}}</span>
         </label>

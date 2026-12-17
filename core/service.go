@@ -74,6 +74,7 @@ type Service struct {
 
 	locks sync.Map // customer email -> *sync.Mutex: one change per customer at a time
 	rf    refreshState
+	sy    syncState
 }
 
 // New makes a service. Call Connect after setting Transport (tests).

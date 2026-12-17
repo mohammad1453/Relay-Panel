@@ -59,7 +59,8 @@ type Panel struct {
 	Mode     string
 	Refuse   string           // when set, every change is refused with this message
 	Delay    time.Duration    // when set, every answer takes this long (a slow panel)
-	NoSnap   bool             // an older 3X-UI without the traffic snapshot
+	NoSnap   bool             // the traffic snapshot fails
+	Version  string           // panel version (default 3.12.0)
 	Seen     map[string]int64 // last online per client, in milliseconds
 	Calls    []string
 	count    int
@@ -213,7 +214,11 @@ func (p *Panel) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	switch {
 	case path == "server/status":
-		return reply(map[string]any{"panelVersion": "3.11.0"}, true), nil
+		v := p.Version
+		if v == "" {
+			v = "3.12.0"
+		}
+		return reply(map[string]any{"panelVersion": v}, true), nil
 	case path == "inbounds/list":
 		return reply(p.Inbounds, true), nil
 	case path == "clients/list":

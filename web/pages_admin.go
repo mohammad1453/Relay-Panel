@@ -490,7 +490,7 @@ func (s *Server) settingsPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) settings(w http.ResponseWriter, r *http.Request, status int, data map[string]any) {
 	st := s.svc.Live.Status()
-	data["XUIMode"], data["XUIVersion"] = st.Mode, st.Version
+	data["XUIVersion"] = st.Version
 	s.st.Read(func(d *store.Data) {
 		set := func(k string, v any) {
 			if _, ok := data[k]; !ok {

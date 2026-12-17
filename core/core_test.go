@@ -3,6 +3,7 @@ package core
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -559,20 +560,12 @@ func TestPulseDoesFullReadWhenSomethingElseChangedInXUI(t *testing.T) {
 	}
 }
 
-func TestPulseOnOlderXUIUsesFullRead(t *testing.T) {
+func TestOlderXUIIsRefused(t *testing.T) {
 	e := setup(t)
-	e.panel.NoSnap = true
-	e.create("ali", "10")
-	e.refresh()
-	e.panel.SetUsage("ali", gb(2))
-	e.panel.ClearCalls()
-	e.pulse()
-	e.pulse()
-	if e.panel.Count("GET clients/list") != 2 {
-		t.Fatalf("calls %v", e.panel.Calls)
-	}
-	if rec := e.s.Live.Client("ali"); rec.Up+rec.Down != gb(2) {
-		t.Fatalf("usage %d", rec.Up+rec.Down)
+	e.panel.Version = "3.11.2"
+	e.s.Connect() // a fresh connection checks the version again
+	if err := e.s.Refresh(); Code(err) != "remote_too_old" {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -810,5 +803,33 @@ func TestResetRefusedWhenTimeEnded(t *testing.T) {
 	}
 	if err := e.s.ResetUsage(e.reseller, id); err != nil {
 		t.Fatalf("reset after adding time: %v", err)
+	}
+}
+
+func TestEventSyncReadsOnceForManyAndOnlyWhenOld(t *testing.T) {
+	e := setup(t)
+	e.create("ali", "10")
+	e.refresh()
+	e.panel.ClearCalls()
+	if !e.s.SyncIfOld(time.Minute, time.Second) || e.panel.Count("") != 0 {
+		t.Fatal("fresh data was read again")
+	}
+	e.now = e.now.Add(2 * time.Minute)
+	e.panel.SetDelay(200 * time.Millisecond)
+	var wg sync.WaitGroup
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); e.s.SyncIfOld(time.Minute, 2*time.Second) }()
+	}
+	wg.Wait()
+	e.panel.SetDelay(0)
+	if n := e.panel.Count("GET inbounds/trafficSnapshot") + e.panel.Count("GET clients/list"); n == 0 || n > 2 {
+		t.Fatalf("10 pages at once made %d reads", n)
+	}
+	// Nothing happens without an event: no reads while Relay sits idle.
+	e.panel.ClearCalls()
+	time.Sleep(300 * time.Millisecond)
+	if e.panel.Count("") != 0 {
+		t.Fatal("read 3X-UI without an event")
 	}
 }

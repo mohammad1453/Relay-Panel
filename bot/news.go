@@ -155,25 +155,12 @@ func (b *Bot) scanPlans() {
 	}
 }
 
-// scanSync tells the admin when 3X-UI has been unreachable for 5 minutes,
-// when it is back, and when many customers are missing there.
+// scanSync tells the admin when a read found many customers missing in 3X-UI
+// (usually Relay connected to the wrong 3X-UI). Relay doesn't watch 3X-UI in
+// the background, so there is no "3X-UI is down" alert.
 func (b *Bot) scanSync() {
-	st := b.svc.Live.Status()
-	var since int64
 	var missing int
-	b.st.Read(func(d *store.Data) { since, missing = d.State.OutageSince, d.State.MissingHold })
-	now := time.Now().Unix()
-	switch {
-	case st.Failing && since == 0:
-		b.st.Update(func(d *store.Data) error { d.State.OutageSince = now; return nil })
-	case st.Failing && now-since >= 300:
-		b.notify(fmt.Sprintf("syncdown:%d", since), "sync", true, 0, fmt.Sprintf("🔴 Relay can't reach 3X-UI since %s (%s).", dateText(since), esc(strings.ReplaceAll(st.Code, "_", " "))), nil)
-	case !st.Failing && since != 0:
-		if now-since >= 300 {
-			b.notify(fmt.Sprintf("syncup:%d", since), "sync", true, 0, fmt.Sprintf("🟢 3X-UI is reachable again (it was down for %d min).", (now-since)/60), nil)
-		}
-		b.st.Update(func(d *store.Data) error { d.State.OutageSince = 0; return nil })
-	}
+	b.st.Read(func(d *store.Data) { missing = d.State.MissingHold })
 	if missing > 0 {
 		b.notify(fmt.Sprintf("missing:%d:%s", missing, time.Now().Format("2006-01-02")), "removals", true, 0,
 			fmt.Sprintf("⚠️ <b>%d customers are not in 3X-UI.</b> Relay kept them, because this usually means it is connected to the wrong 3X-UI. Check Settings in Relay; if they really were deleted, remove them there.", missing), nil)
@@ -197,6 +184,18 @@ func (b *Bot) scanDaily() {
 		return
 	}
 	day := now.Format("2006-01-02")
+	pending := false
+	b.st.Read(func(d *store.Data) {
+		for _, u := range users {
+			if _, sent := d.Notified[fmt.Sprintf("daily:%s:%d", day, u.Telegram.ChatID)]; !sent {
+				pending = true
+			}
+		}
+	})
+	if !pending {
+		return
+	}
+	b.svc.SyncIfOld(0, 30*time.Second) // the report hour is an event: read 3X-UI first
 	for _, u := range users {
 		u := u
 		b.notify("daily:"+day, "daily", false, u.ID, b.report(&u), nil)
@@ -222,6 +221,7 @@ func (b *Bot) DailyBackup(now time.Time) {
 		return
 	}
 	b.lastBackupTry = now
+	b.svc.SyncIfOld(time.Minute, 30*time.Second) // the backup hour is an event too
 	if b.SendBackup() == nil {
 		b.st.Update(func(d *store.Data) error { d.State.BackupDoneDay = day; return nil })
 	}

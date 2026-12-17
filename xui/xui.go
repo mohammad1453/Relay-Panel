@@ -1,12 +1,6 @@
-// Package xui talks to a 3X-UI panel (MHSanaei/3x-ui), any version.
-//
-// On first contact it finds out which API the panel has:
-//
-//   - client API (3X-UI 3.1 and newer): clients have their own records under
-//     /panel/api/clients/*, and one client can be on several inbounds.
-//   - classic API (3X-UI 2.x and 3.0): clients live inside each inbound and are
-//     changed with /panel/api/inbounds/addClient, updateClient and delClient.
-//     An email can be on one inbound only.
+// Package xui talks to a 3X-UI panel (MHSanaei/3x-ui), version 3.12 or newer,
+// through its client API (/panel/api/clients/*): one client can be on several
+// inbounds, and one client is read, changed or reset with one small request.
 //
 // Nothing here is retried automatically: a failed write may still have
 // changed something in 3X-UI, so the caller reads back and decides.
@@ -18,15 +12,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -64,20 +55,12 @@ func Code(err error) string {
 	return ""
 }
 
-// API modes.
-const (
-	ModeClients = "clients"
-	ModeClassic = "classic"
-)
+// MinVersion is the oldest 3X-UI Relay works with: 3.12 brought the client
+// API Relay uses (one client read, traffic snapshot, reset, last online).
+const MinVersion = "3.12.0"
 
-// Protocols whose clients Relay can manage on each kind of panel.
-var (
-	ClientProtocols  = []string{"vmess", "vless", "trojan", "shadowsocks", "hysteria", "wireguard", "amneziawg", "mtproto", "tuic"}
-	ClassicProtocols = []string{"vmess", "vless", "trojan", "shadowsocks", "hysteria", "hysteria2"}
-)
-
-// classicKey is the client setting that identifies a client in classic API paths.
-var classicKey = map[string]string{"trojan": "password", "shadowsocks": "email", "hysteria": "auth", "hysteria2": "auth"}
+// Protocols whose clients Relay can manage.
+var Protocols = []string{"vmess", "vless", "trojan", "shadowsocks", "hysteria", "wireguard", "amneziawg", "mtproto", "tuic"}
 
 // Config is how to reach the panel.
 type Config struct {
@@ -100,13 +83,10 @@ type Client struct {
 	mu       sync.Mutex // guards the fields below; never held during network I/O
 	loggedIn bool
 	csrf     string
-	mode     string
+	checked  bool // the panel version was checked
 	version  string
-	removed  map[string]map[string]any // classic: last settings of clients just removed, to move them
 
-	authMu sync.Mutex   // one sign-in or API detection at a time
-	noGet  atomic.Bool  // this panel has no single-client read
-	noSnap atomic.Int64 // until when (unix) to not ask for a traffic snapshot
+	authMu sync.Mutex // one sign-in or version check at a time
 }
 
 // Record is a client as 3X-UI reports it.
@@ -153,30 +133,18 @@ func New(cfg Config) *Client {
 				IdleConnTimeout:     60 * time.Second,
 			},
 		},
-		removed: map[string]map[string]any{},
 	}
 }
 
 // SetTransport replaces the HTTP transport (tests use a fake panel).
 func (c *Client) SetTransport(t http.RoundTripper) { c.http.Transport = t }
 
-// Info is the detected API mode and panel version.
-func (c *Client) Info() (mode, version string) {
+// Version is the 3X-UI version, once known.
+func (c *Client) Version() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.mode, c.version
+	return c.version
 }
-
-// Protocols lists the protocols this panel can manage clients for.
-func (c *Client) Protocols() []string {
-	if mode, _ := c.Info(); mode == ModeClassic {
-		return ClassicProtocols
-	}
-	return ClientProtocols
-}
-
-// SingleInbound is true when each client can be on one inbound only.
-func (c *Client) SingleInbound() bool { mode, _ := c.Info(); return mode == ModeClassic }
 
 // ----- Transport ---------------------------------------------------------------
 
@@ -291,74 +259,83 @@ func (c *Client) login() error {
 	return nil
 }
 
-func (c *Client) detect() error {
-	version := ""
-	if raw, err := c.do("GET", "panel/api/server/status", nil, nil); err == nil {
-		var status struct {
-			PanelVersion string `json:"panelVersion"`
-		}
-		if json.Unmarshal(raw, &status) == nil && status.PanelVersion != "" {
-			version = strings.TrimPrefix(status.PanelVersion, "v")
-		}
-	} else if Code(err) == "remote_auth" {
+// checkVersion reads the 3X-UI version and refuses versions older than MinVersion.
+func (c *Client) checkVersion() error {
+	raw, err := c.do("GET", "panel/api/server/status", nil, nil)
+	if err != nil {
 		return err
 	}
-	mode := ModeClassic
-	raw, err := c.do("GET", "panel/api/clients/list", nil, nil)
-	var rows []any
-	switch {
-	case err == nil && json.Unmarshal(raw, &rows) == nil:
-		mode = ModeClients
-	case err != nil && Code(err) != "remote_not_found" && Code(err) != "remote_rejected":
-		return err
-	default:
-		raw, err = c.do("GET", "panel/api/inbounds/list", nil, nil)
-		if err != nil {
-			return err
-		}
-		if json.Unmarshal(raw, &rows) != nil {
-			return fail("remote_schema")
-		}
+	var status struct {
+		PanelVersion string `json:"panelVersion"`
+	}
+	if json.Unmarshal(raw, &status) != nil {
+		return fail("remote_schema")
+	}
+	version := strings.TrimPrefix(strings.TrimSpace(status.PanelVersion), "v")
+	if version != "" && olderThan(version, MinVersion) {
+		return &Error{Code: "remote_too_old", Msg: "3X-UI " + version}
 	}
 	c.mu.Lock()
-	c.mode, c.version = mode, version
+	c.checked, c.version = true, version
 	c.mu.Unlock()
 	return nil
 }
 
-// ready signs in and detects the API when that has not happened yet.
-func (c *Client) ready() (string, error) {
+// olderThan compares dotted versions like "3.11.2" and "3.12.0".
+func olderThan(v, min string) bool {
+	parse := func(x string) [3]int {
+		var out [3]int
+		for i, part := range strings.SplitN(x, ".", 3) {
+			n := 0
+			for _, r := range part {
+				if r < '0' || r > '9' {
+					break
+				}
+				n = n*10 + int(r-'0')
+			}
+			out[i] = n
+		}
+		return out
+	}
+	a, b := parse(v), parse(min)
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] < b[i]
+		}
+	}
+	return false
+}
+
+// ready signs in and checks the version when that has not happened yet.
+func (c *Client) ready() error {
 	if c.cfg.URL == "" {
-		return "", fail("remote_unconfigured")
+		return fail("remote_unconfigured")
 	}
 	c.mu.Lock()
-	mode, loggedIn := c.mode, c.loggedIn
+	checked, loggedIn := c.checked, c.loggedIn
 	c.mu.Unlock()
-	if mode != "" && (loggedIn || c.cfg.Token != "") {
-		return mode, nil
+	if checked && (loggedIn || c.cfg.Token != "") {
+		return nil
 	}
 	c.authMu.Lock()
 	defer c.authMu.Unlock()
 	c.mu.Lock()
-	mode, loggedIn = c.mode, c.loggedIn
+	checked, loggedIn = c.checked, c.loggedIn
 	c.mu.Unlock()
 	if c.cfg.Token == "" && !loggedIn {
 		if err := c.login(); err != nil {
-			return "", err
+			return err
 		}
 	}
-	if mode == "" {
-		if err := c.detect(); err != nil {
-			return "", err
-		}
+	if !checked {
+		return c.checkVersion()
 	}
-	m, _ := c.Info()
-	return m, nil
+	return nil
 }
 
 // call runs one API request below panel/api/, signing in first if needed.
 func (c *Client) call(method, path string, body any, headers map[string]string) (json.RawMessage, error) {
-	if _, err := c.ready(); err != nil {
+	if err := c.ready(); err != nil {
 		return nil, err
 	}
 	raw, err := c.do(method, "panel/api/"+path, body, headers)
@@ -377,19 +354,12 @@ func (c *Client) call(method, path string, body any, headers map[string]string) 
 			return c.do(method, "panel/api/"+path, body, headers)
 		}
 	}
-	if Code(err) == "remote_not_found" {
-		c.mu.Lock()
-		c.mode = "" // the panel was upgraded or downgraded; detect again next time
-		c.mu.Unlock()
-	}
 	return nil, err
 }
 
-func (c *Client) currentMode() (string, error) { return c.ready() }
-
-// Check signs in and detects the API. Used by the installer and Settings.
+// Check signs in and checks the version. Used by the installer and Settings.
 func (c *Client) Check() error {
-	_, err := c.currentMode()
+	err := c.ready()
 	if err == nil {
 		_, err = c.Inbounds()
 	}
@@ -457,17 +427,6 @@ func jsonField(v any) (map[string]any, error) {
 
 // Clients lists every client.
 func (c *Client) Clients() ([]*Record, error) {
-	mode, err := c.currentMode()
-	if err != nil {
-		return nil, err
-	}
-	if mode == ModeClassic {
-		inbounds, err := c.Inbounds()
-		if err != nil {
-			return nil, err
-		}
-		return classicClients(inbounds), nil
-	}
 	raw, err := c.call("GET", "clients/list", nil, nil)
 	if err != nil {
 		return nil, err
@@ -524,39 +483,28 @@ func num(v any) int64 {
 	return 0
 }
 
-// Client reads one client. It returns nil, nil when 3X-UI has no client
-// with that email. 3X-UI 3.12 and newer answer this with one small request;
-// older versions get the full list.
+// Client reads one client with one small request. It returns nil, nil when
+// 3X-UI has no client with that email.
 func (c *Client) Client(email string) (*Record, error) {
-	mode, err := c.currentMode()
-	if err != nil {
+	raw, err := c.call("GET", "clients/get/"+url.PathEscape(email), nil, nil)
+	if err == nil {
+		if rec := parseDetail(raw); rec != nil && rec.Email == email {
+			return rec, nil
+		}
+		return nil, fail("remote_schema")
+	}
+	if Code(err) != "remote_rejected" {
 		return nil, err
 	}
-	if mode == ModeClients && !c.noGet.Load() {
-		raw, err := c.call("GET", "clients/get/"+url.PathEscape(email), nil, nil)
-		if err == nil {
-			if rec := parseDetail(raw); rec != nil && rec.Email == email {
-				return rec, nil
-			}
-		}
-		switch Code(err) {
-		case "remote_unavailable", "remote_auth":
-			return nil, err
-		case "remote_not_found":
-			c.noGet.Store(true) // this 3X-UI has no single-client read
-			c.mu.Lock()
-			c.mode = ModeClients // a 404 here does not mean the API changed
-			c.mu.Unlock()
-		}
-		// Unknown answer, or "not found" for that email: the list decides.
-	}
-	records, err := c.Clients()
-	if err != nil {
-		return nil, err
+	// 3X-UI answers "not found" as a refusal; the list tells a missing client
+	// apart from any other refusal.
+	records, lerr := c.Clients()
+	if lerr != nil {
+		return nil, lerr
 	}
 	for _, r := range records {
 		if r.Email == email {
-			return r, nil
+			return nil, err // it exists, so the refusal was real
 		}
 	}
 	return nil, nil
@@ -586,26 +534,9 @@ func parseDetail(raw json.RawMessage) *Record {
 	return rec
 }
 
-// ClientsWith is Clients for a caller that just read the inbounds: classic
-// panels keep clients inside inbounds, so they are not read a second time.
-func (c *Client) ClientsWith(inbounds []*Inbound) ([]*Record, error) {
-	if mode, _ := c.Info(); mode == ModeClassic && inbounds != nil {
-		return classicClients(inbounds), nil
-	}
-	return c.Clients()
-}
-
 // Online lists the emails of connected clients.
 func (c *Client) Online() ([]string, error) {
-	mode, err := c.currentMode()
-	if err != nil {
-		return nil, err
-	}
-	path := "clients/onlines"
-	if mode == ModeClassic {
-		path = "inbounds/onlines"
-	}
-	raw, err := c.call("POST", path, nil, nil)
+	raw, err := c.call("POST", "clients/onlines", nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -629,40 +560,20 @@ type Snapshot struct {
 	Online   []string
 }
 
-// ErrNoSnapshot means this 3X-UI can't give a traffic snapshot.
-var ErrNoSnapshot = fail("remote_not_found")
-
 // Snapshot reads the traffic snapshot. Passing the last revision keeps the
-// answer small: 3X-UI then leaves out the inbound details. It returns
-// ErrNoSnapshot when this 3X-UI has no such endpoint.
+// answer small: 3X-UI then leaves out the inbound details.
 func (c *Client) Snapshot(revision string) (*Snapshot, error) {
-	mode, err := c.currentMode()
-	if err != nil {
-		return nil, err
-	}
-	if mode == ModeClassic || time.Now().Unix() < c.noSnap.Load() {
-		return nil, ErrNoSnapshot
-	}
 	path := "inbounds/trafficSnapshot?omitLastOnline=1"
 	if revision != "" {
 		path += "&revision=" + url.QueryEscape(revision)
 	}
 	raw, err := c.call("GET", path, nil, nil)
 	if err != nil {
-		switch Code(err) {
-		case "remote_not_found", "remote_rejected", "remote_schema":
-			c.noSnap.Store(time.Now().Add(30 * time.Minute).Unix()) // ask again later, in case 3X-UI is updated
-			c.mu.Lock()
-			c.mode = ModeClients // a 404 here does not mean the API changed
-			c.mu.Unlock()
-			return nil, ErrNoSnapshot
-		}
 		return nil, err
 	}
 	snap, ok := parseSnapshot(raw)
 	if !ok {
-		c.noSnap.Store(time.Now().Add(30 * time.Minute).Unix()) // an answer Relay doesn't understand: use the full list instead
-		return nil, ErrNoSnapshot
+		return nil, fail("remote_schema")
 	}
 	return snap, nil
 }
@@ -707,15 +618,8 @@ func parseSnapshot(raw json.RawMessage) (*Snapshot, bool) {
 	return snap, true
 }
 
-// Links returns the share links of one client (client API only).
+// Links returns the share links of one client.
 func (c *Client) Links(email string) ([]string, error) {
-	mode, err := c.currentMode()
-	if err != nil {
-		return nil, err
-	}
-	if mode == ModeClassic {
-		return nil, nil // classic panels have no link API; the subscription link still works
-	}
 	var headers map[string]string
 	if c.cfg.LinkHost != "" {
 		headers = map[string]string{"Host": c.cfg.LinkHost}
@@ -738,74 +642,31 @@ func (c *Client) Links(email string) ([]string, error) {
 
 // Create adds a client on the given inbounds.
 func (c *Client) Create(client map[string]any, inbounds []int) error {
-	mode, err := c.currentMode()
-	if err != nil {
-		return err
-	}
-	if mode == ModeClassic {
-		return c.classicCreate(client, inbounds)
-	}
-	_, err = c.call("POST", "clients/add", map[string]any{"client": CleanClient(client), "inboundIds": inbounds}, nil)
+	_, err := c.call("POST", "clients/add", map[string]any{"client": CleanClient(client), "inboundIds": inbounds}, nil)
 	return err
 }
 
 // Update replaces a client's settings.
 func (c *Client) Update(email string, client map[string]any) error {
-	mode, err := c.currentMode()
-	if err != nil {
-		return err
-	}
-	if mode == ModeClassic {
-		return c.classicUpdate(email, client)
-	}
-	_, err = c.call("POST", "clients/update/"+url.PathEscape(email), CleanClient(client), nil)
+	_, err := c.call("POST", "clients/update/"+url.PathEscape(email), CleanClient(client), nil)
 	return err
 }
 
 // Delete removes a client everywhere.
 func (c *Client) Delete(email string) error {
-	mode, err := c.currentMode()
-	if err != nil {
-		return err
-	}
-	if mode == ModeClassic {
-		return c.classicRemove(email, nil)
-	}
-	_, err = c.call("POST", "clients/del/"+url.PathEscape(email), nil, nil)
+	_, err := c.call("POST", "clients/del/"+url.PathEscape(email), nil, nil)
 	return err
 }
 
-// ResetTraffic sets a client's usage back to 0. Classic panels count usage
-// per inbound, so each of the client's inbounds is reset.
-func (c *Client) ResetTraffic(email string, inbounds []int) error {
-	mode, err := c.currentMode()
-	if err != nil {
-		return err
-	}
-	if mode == ModeClassic {
-		for _, id := range inbounds {
-			if _, err := c.call("POST", fmt.Sprintf("inbounds/%d/resetClientTraffic/%s", id, url.PathEscape(email)), nil, nil); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	_, err = c.call("POST", "clients/resetTraffic/"+url.PathEscape(email), nil, nil)
+// ResetTraffic sets a client's usage back to 0.
+func (c *Client) ResetTraffic(email string) error {
+	_, err := c.call("POST", "clients/resetTraffic/"+url.PathEscape(email), nil, nil)
 	return err
 }
 
-// LastOnline is when each client was last connected (milliseconds), as far
-// as 3X-UI knows. Older panels without it give an empty map.
+// LastOnline is when each client was last connected (milliseconds).
 func (c *Client) LastOnline() (map[string]int64, error) {
-	mode, err := c.currentMode()
-	if err != nil {
-		return nil, err
-	}
-	path := "clients/lastOnline"
-	if mode == ModeClassic {
-		path = "inbounds/lastOnline"
-	}
-	raw, err := c.call("POST", path, nil, nil)
+	raw, err := c.call("POST", "clients/lastOnline", nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -821,31 +682,13 @@ func (c *Client) LastOnline() (map[string]int64, error) {
 
 // Attach puts an existing client on more inbounds.
 func (c *Client) Attach(email string, inbounds []int) error {
-	mode, err := c.currentMode()
-	if err != nil {
-		return err
-	}
-	if mode == ModeClassic {
-		return c.classicAttach(email, inbounds)
-	}
-	_, err = c.call("POST", "clients/"+url.PathEscape(email)+"/attach", map[string]any{"inboundIds": inbounds}, nil)
+	_, err := c.call("POST", "clients/"+url.PathEscape(email)+"/attach", map[string]any{"inboundIds": inbounds}, nil)
 	return err
 }
 
 // Detach removes a client from some inbounds.
 func (c *Client) Detach(email string, inbounds []int) error {
-	mode, err := c.currentMode()
-	if err != nil {
-		return err
-	}
-	if mode == ModeClassic {
-		only := map[int]bool{}
-		for _, id := range inbounds {
-			only[id] = true
-		}
-		return c.classicRemove(email, only)
-	}
-	_, err = c.call("POST", "clients/"+url.PathEscape(email)+"/detach", map[string]any{"inboundIds": inbounds}, nil)
+	_, err := c.call("POST", "clients/"+url.PathEscape(email)+"/detach", map[string]any{"inboundIds": inbounds}, nil)
 	return err
 }
 
@@ -862,28 +705,13 @@ func (c *Client) Move(email string, have, want []int) error {
 			remove = append(remove, id)
 		}
 	}
-	steps := []func() error{
-		func() error {
-			if len(add) == 0 {
-				return nil
-			}
-			return c.Attach(email, add)
-		},
-		func() error {
-			if len(remove) == 0 {
-				return nil
-			}
-			return c.Detach(email, remove)
-		},
-	}
-	if c.SingleInbound() {
-		// Classic panels: an email can be on one inbound only, so remove first.
-		steps[0], steps[1] = steps[1], steps[0]
-	}
-	for _, step := range steps {
-		if err := step(); err != nil {
+	if len(add) > 0 {
+		if err := c.Attach(email, add); err != nil {
 			return err
 		}
+	}
+	if len(remove) > 0 {
+		return c.Detach(email, remove)
 	}
 	return nil
 }
@@ -895,274 +723,6 @@ func contains(list []int, v int) bool {
 		}
 	}
 	return false
-}
-
-// ----- Classic API (3X-UI 2.x and 3.0) ----------------------------------------
-
-func clientsOf(ib *Inbound) []map[string]any {
-	list, _ := ib.Settings["clients"].([]any)
-	out := make([]map[string]any, 0, len(list))
-	for _, v := range list {
-		if m, ok := v.(map[string]any); ok {
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-// classicClients builds client-API-shaped records from the clients inside each inbound.
-func classicClients(inbounds []*Inbound) []*Record {
-	stats := map[string]map[string]any{}
-	byEmail := map[string]*Record{}
-	var order []string
-	for _, ib := range inbounds {
-		if list, ok := ib.Raw["clientStats"].([]any); ok {
-			for _, s := range list {
-				if m, ok := s.(map[string]any); ok {
-					if email, ok := m["email"].(string); ok {
-						if _, done := stats[email]; !done {
-							stats[email] = m
-						}
-					}
-				}
-			}
-		}
-		for _, cl := range clientsOf(ib) {
-			email, _ := cl["email"].(string)
-			if email == "" {
-				continue
-			}
-			rec := byEmail[email]
-			if rec == nil {
-				raw := map[string]any{}
-				for k, v := range cl {
-					raw[k] = v
-				}
-				rec = &Record{Email: email, Raw: raw}
-				if ib.Protocol == "vmess" || ib.Protocol == "vless" {
-					rec.UUID, _ = cl["id"].(string)
-				}
-				rec.SubID, _ = cl["subId"].(string)
-				rec.Expiry = num(cl["expiryTime"])
-				byEmail[email] = rec
-				order = append(order, email)
-			}
-			rec.InboundIDs = append(rec.InboundIDs, ib.ID)
-		}
-	}
-	out := make([]*Record, 0, len(order))
-	for _, email := range order {
-		rec := byEmail[email]
-		rec.Raw["uuid"] = rec.UUID
-		if st, ok := stats[email]; ok {
-			rec.Up, rec.Down, rec.HasTraffic = num(st["up"]), num(st["down"]), true
-			if rec.Expiry < 0 && num(st["expiryTime"]) > 0 {
-				rec.Expiry = num(st["expiryTime"]) // first-use package already started
-				rec.Raw["expiryTime"] = float64(rec.Expiry)
-			}
-		}
-		out = append(out, rec)
-	}
-	return out
-}
-
-func findInbound(inbounds []*Inbound, id int) (*Inbound, error) {
-	for _, ib := range inbounds {
-		if ib.ID == id {
-			for _, p := range ClassicProtocols {
-				if p == ib.Protocol {
-					return ib, nil
-				}
-			}
-			return nil, fail("remote_rejected")
-		}
-	}
-	return nil, fail("remote_not_found")
-}
-
-func classicClient(payload map[string]any, ib *Inbound, base map[string]any) map[string]any {
-	out := map[string]any{}
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range CleanClient(payload) {
-		out[k] = v
-	}
-	switch ib.Protocol {
-	case "shadowsocks":
-		if s, _ := out["password"].(string); s == "" {
-			method, _ := ib.Settings["method"].(string)
-			out["password"] = ShadowsocksPassword(method)
-		}
-	case "trojan":
-		if s, _ := out["password"].(string); s == "" {
-			out["password"] = RandomToken(24)
-		}
-	case "hysteria", "hysteria2":
-		if s, _ := out["auth"].(string); s == "" {
-			out["auth"] = RandomToken(24)
-		}
-	}
-	for k, v := range map[string]any{"flow": "", "limitIp": 0, "tgId": 0} {
-		if _, ok := out[k]; !ok {
-			out[k] = v
-		}
-	}
-	return out
-}
-
-func (c *Client) postClient(path string, inboundID int, client map[string]any) error {
-	settings, _ := json.Marshal(map[string]any{"clients": []any{client}})
-	_, err := c.call("POST", path, form{"id": {strconv.Itoa(inboundID)}, "settings": {string(settings)}}, nil)
-	return err
-}
-
-func (c *Client) classicCreate(client map[string]any, ids []int) error {
-	inbounds, err := c.Inbounds()
-	if err != nil {
-		return err
-	}
-	for _, id := range ids {
-		ib, err := findInbound(inbounds, id)
-		if err != nil {
-			return err
-		}
-		if err := c.postClient("inbounds/addClient", id, classicClient(client, ib, nil)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *Client) classicUpdate(email string, payload map[string]any) error {
-	inbounds, err := c.Inbounds()
-	if err != nil {
-		return err
-	}
-	found := false
-	for _, ib := range inbounds {
-		for _, old := range clientsOf(ib) {
-			if old["email"] != email {
-				continue
-			}
-			found = true
-			key := classicKey[ib.Protocol]
-			if key == "" {
-				key = "id"
-			}
-			cl := classicClient(payload, ib, old)
-			cl["email"] = email
-			if err := c.postClient("inbounds/updateClient/"+url.PathEscape(fmt.Sprint(old[key])), ib.ID, cl); err != nil {
-				return err
-			}
-		}
-	}
-	if !found {
-		return fail("remote_not_found")
-	}
-	return nil
-}
-
-func (c *Client) classicAttach(email string, ids []int) error {
-	inbounds, err := c.Inbounds()
-	if err != nil {
-		return err
-	}
-	var source map[string]any
-	for _, ib := range inbounds {
-		for _, cl := range clientsOf(ib) {
-			if cl["email"] == email && source == nil {
-				source = cl
-			}
-		}
-	}
-	if source == nil {
-		c.mu.Lock()
-		source = c.removed[email]
-		c.mu.Unlock()
-	}
-	if source == nil {
-		source = map[string]any{"email": email}
-	}
-	for _, id := range ids {
-		ib, err := findInbound(inbounds, id)
-		if err != nil {
-			return err
-		}
-		if err := c.postClient("inbounds/addClient", id, classicClient(source, ib, nil)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *Client) classicRemove(email string, only map[int]bool) error {
-	inbounds, err := c.Inbounds()
-	if err != nil {
-		return err
-	}
-	for _, ib := range inbounds {
-		if only != nil && !only[ib.ID] {
-			continue
-		}
-		clients := clientsOf(ib)
-		var target map[string]any
-		for _, cl := range clients {
-			if cl["email"] == email {
-				target = cl
-				break
-			}
-		}
-		if target == nil {
-			continue
-		}
-		c.mu.Lock()
-		c.removed[email] = target
-		c.mu.Unlock()
-		if len(clients) > 1 {
-			key := classicKey[ib.Protocol]
-			if key == "" {
-				key = "id"
-			}
-			if _, err := c.call("POST", fmt.Sprintf("inbounds/%d/delClient/%s", ib.ID, url.PathEscape(fmt.Sprint(target[key]))), nil, nil); err != nil {
-				return err
-			}
-		} else if err := c.saveInbound(ib); err != nil {
-			// Classic panels refuse to delete an inbound's last client; save the inbound without it.
-			return err
-		}
-	}
-	return nil
-}
-
-func (c *Client) saveInbound(ib *Inbound) error {
-	settings := map[string]any{}
-	for k, v := range ib.Settings {
-		settings[k] = v
-	}
-	settings["clients"] = []any{}
-	values := form{}
-	for k, v := range ib.Raw {
-		if k == "clientStats" || v == nil {
-			continue
-		}
-		if k == "settings" {
-			v = settings
-		}
-		switch x := v.(type) {
-		case map[string]any, []any:
-			raw, _ := json.Marshal(x)
-			values.Set(k, string(raw))
-		case bool:
-			values.Set(k, strconv.FormatBool(x))
-		case float64:
-			values.Set(k, strconv.FormatFloat(x, 'f', -1, 64))
-		default:
-			values.Set(k, fmt.Sprint(x))
-		}
-	}
-	_, err := c.call("POST", fmt.Sprintf("inbounds/update/%d", ib.ID), values, nil)
-	return err
 }
 
 // ----- Credentials ---------------------------------------------------------------

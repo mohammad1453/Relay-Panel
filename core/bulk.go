@@ -35,7 +35,6 @@ func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int, ex
 	if action == "data" && (extra.Bytes <= 0 || extra.Bytes > 1_000_000*store.GB) {
 		return nil, Err("invalid_volume")
 	}
-	single := s.Remote().SingleInbound()
 	if action == "add" || action == "remove" || action == "move" {
 		if len(chosen) == 0 {
 			return nil, Err("no_inbound")
@@ -47,9 +46,6 @@ func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int, ex
 		}
 		if action == "move" && len(s.protocolsOf(chosen)) != 1 {
 			return nil, Err("mixed_protocols")
-		}
-		if action == "move" && len(chosen) > 1 && single {
-			return nil, Err("single_inbound")
 		}
 	}
 	var plan []*store.JobItem
@@ -87,7 +83,7 @@ func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int, ex
 			case "data":
 				item.AddBytes = extra.Bytes
 			}
-			if item.Reason = s.bulkSkip(c, rec, owner, action, chosen, single, item); item.Reason != "" {
+			if item.Reason = s.bulkSkip(c, rec, owner, action, chosen, item); item.Reason != "" {
 				item.State = "skipped"
 			}
 		}
@@ -95,7 +91,7 @@ func (s *Service) PlanBulk(who Who, ids []int64, action string, chosen []int, ex
 	return plan, err
 }
 
-func (s *Service) bulkSkip(c *store.Customer, rec *xui.Record, owner *store.User, action string, chosen []int, single bool, item *store.JobItem) string {
+func (s *Service) bulkSkip(c *store.Customer, rec *xui.Record, owner *store.User, action string, chosen []int, item *store.JobItem) string {
 	switch {
 	case rec == nil:
 		return "bulk_missing"
@@ -162,9 +158,6 @@ func (s *Service) bulkSkip(c *store.Customer, rec *xui.Record, owner *store.User
 	}
 	if sameSet(after, current) {
 		return "bulk_already"
-	}
-	if len(after) > 1 && single {
-		return "single_inbound"
 	}
 	for _, id := range after {
 		if hasInt(current, id) {

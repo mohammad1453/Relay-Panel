@@ -57,7 +57,7 @@ Relay is **one program**, about 10 MB, that keeps its own data in **one small fi
 ## How it works
 
 ```
-     usage + online every 10 s, everything every minute
+     reads only on events: a page opened, Sync, a Telegram command, the daily hour
    ┌────────┐      ───────────────────────────────────▶   ┌──────────┐
    │ Relay  │                                              │  3X-UI   │
    │        │      ◀───────────────────────────────────    │          │
@@ -67,10 +67,13 @@ Relay is **one program**, about 10 MB, that keeps its own data in **one small fi
       └───── activity.log   one line per action, kept 12 months
 ```
 
-- **3X-UI is the only source of truth for customers.** Relay never keeps its own copy of a customer's settings, so the two can't disagree. Everything Relay shows about a customer is read from 3X-UI and kept in memory only:
-  - **every 10 seconds**, usage and online status of all clients in one small request (3X-UI 3.12 and newer; older versions get the full read every 10 seconds instead);
-  - **every minute**, or as soon as 3X-UI reports that something other than usage changed, the full client list: limits, end dates, notes, inbounds, clients added or deleted.
-- **Pages update by themselves.** The dashboard, customer list, customer page and resellers list swap in new numbers every 10 seconds while the tab is visible, without reloading: ticked boxes, typing and scroll position stay. Relay answers them from memory, so ten open tabs still mean one request to 3X-UI. These updates don't keep a session alive: a forgotten tab still signs out after an hour.
+- **3X-UI is the only source of truth for customers.** Relay never keeps its own copy of a customer's settings, so the two can't disagree. Everything Relay shows about a customer is read from 3X-UI and kept in memory only. 3X-UI does the real work itself (counting usage, turning customers off when their data or time runs out), so Relay is a middle man that reads it **only when something happens**, never in the background:
+  - when Relay starts;
+  - when someone opens a page with customers (dashboard, customer list or page, edit form, Change many, resellers) **and the data is more than a minute old**. Many pages opened at once share one read. The page waits up to 2 seconds; if 3X-UI is slower it shows the last data, says "Syncing…", and reloads itself once when the read is done;
+  - when someone presses **Sync now** (customer list, or ↻ in the top bar) or sends a Telegram command;
+  - at the daily report and backup hour.
+
+  A read is one small request with usage and online status. When 3X-UI reports that something else changed (a limit, an end date, a client added or deleted), or the last full read is older than 10 minutes, Relay reads the full client list instead. When nobody uses Relay, it sends nothing to 3X-UI.
 - **A change works like 3X-UI's own panel.** Relay:
   1. reads that one client from 3X-UI,
   2. changes only what the person changed,
@@ -84,7 +87,7 @@ Relay is **one program**, about 10 MB, that keeps its own data in **one small fi
 
 ## Install
 
-You need a Linux server with systemd (Debian or Ubuntu, x86_64 or arm64) and 3X-UI 2.x or newer. On 3X-UI 3.1 and newer every feature works; on 2.x and 3.0 each customer gets one inbound.
+You need a Linux server with systemd (Debian or Ubuntu, x86_64 or arm64) and **3X-UI 3.12 or newer**. Relay refuses older versions with a clear message.
 
 On the server, as root:
 
@@ -188,7 +191,6 @@ Resellers see only their own activity and what happened to their own customers.
 - quick-delete warnings
 - refused or failed changes
 - requests with Approve and Decline buttons
-- 3X-UI going down and coming back
 - plans almost used up or ending
 - customers or inbounds deleted in 3X-UI
 - admin sign-ins and failed sign-ins
@@ -236,7 +238,8 @@ Resellers see only their own activity and what happened to their own customers.
 
 ## Limits worth knowing
 
-- Relay shows customers from what it last read from 3X-UI. While 3X-UI is unreachable, pages show the last values, marked as such, and changes wait until it answers.
+- Relay shows customers from what it last read from 3X-UI, at most about a minute old while someone is using it. While 3X-UI is unreachable, pages show the last values, marked as such, and changes wait until it answers.
+- Changes made directly in 3X-UI are noticed at the next read, and logged at that time. Relay doesn't watch 3X-UI in the background, so there is no "3X-UI is down" alert.
 - If a change's answer is lost on the way back from 3X-UI, Relay reads 3X-UI again to see whether it happened. If 3X-UI can't be reached at all, nothing is charged; a change that still lands later shows up as "changed directly in 3X-UI".
 - Changes made directly in 3X-UI are logged for data limit, end date and on/off, and only while Relay is running.
 - A restart signs everyone out.
@@ -256,7 +259,7 @@ Demo sign-ins: `admin` and `ali-shop`, password `A-long-test-password!`.
 |---|---|
 | `store/` | the data file: types, safe atomic saving |
 | `activity/` | the activity log: writing, filtering, trimming |
-| `xui/` | talking to 3X-UI (client API for 3.1+, classic API for 2.x and 3.0) |
+| `xui/` | talking to 3X-UI's client API (3.12 and newer) |
 | `core/` | the rules: plans, customers, charges and refunds, reading 3X-UI |
 | `web/` | the panel: pages, sign-in, templates, CSS |
 | `bot/` | the Telegram bot |

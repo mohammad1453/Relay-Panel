@@ -172,8 +172,7 @@ func Install(restore string) error {
 			}
 			warn("Continuing; fix it later in Settings.")
 		} else {
-			_, version := c.Info()
-			ok("Connected to 3X-UI %s", version)
+			ok("Connected to 3X-UI %s", c.Version())
 		}
 		break
 	}
@@ -454,6 +453,8 @@ func explain(err error) string {
 		return "3X-UI did not answer at this address. Check the port and web path."
 	case "remote_not_found":
 		return "Nothing found at this address. Check the web path."
+	case "remote_too_old":
+		return "Relay needs 3X-UI 3.12 or newer. Update 3X-UI first (" + xui.Message(err) + " found)."
 	}
 	return err.Error()
 }

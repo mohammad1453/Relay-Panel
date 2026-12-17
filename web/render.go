@@ -49,13 +49,9 @@ type Page struct {
 	Attention int
 	Version   string
 	Now       int64
-	Live      bool // the page updates its numbers by itself
+	Syncing   bool // a read of 3X-UI is still running; the page reloads once when it ends
 	D         map[string]any
 }
-
-// livePages update their numbers every few seconds while open. They must
-// have no side effects when loaded (no 3X-UI calls, no log entries).
-var livePages = map[string]bool{"dashboard.html": true, "customers.html": true, "customer_detail.html": true, "resellers.html": true}
 
 // SyncInfo is the 3X-UI connection badge.
 type SyncInfo struct {
@@ -92,7 +88,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	if p.D == nil {
 		p.D = map[string]any{}
 	}
-	p.Live = status == http.StatusOK && livePages[name]
+	p.Syncing = state(r).syncing
 	if m := r.URL.Query().Get("msg"); known(m) {
 		p.Msg = translate(m)
 	}

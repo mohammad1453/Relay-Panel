@@ -3,6 +3,7 @@
 <div class="head">
   <div><h1>Customers</h1><p class="muted">{{.D.Total}} {{plural .D.Total "customer" "customers"}}{{if .D.Filter.Any}} match these filters{{end}}.</p></div>
   <div class="head-actions">
+    <form method="post" action="{{u "/sync"}}">{{template "csrf" .}}<button class="btn" data-busy title="Read the latest usage and changes from 3X-UI">{{template "icon" "refresh"}}<span>Sync now</span></button></form>
     {{if .D.AnyCustomers}}<form method="post" action="{{u "/bulk"}}">{{template "csrf" .}}<input type="hidden" name="stage" value="choose">
       {{range $k, $v := .D.Filter.Params}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}
       <button class="btn">{{template "icon" "layers"}}<span>Change many</span></button></form>{{end}}
@@ -56,11 +57,11 @@
         {{if ne .State "expired"}}<button class="act" form="rst-{{.ID}}" title="Reset usage" aria-label="Reset usage of {{.Email}}" data-ask="Reset the usage of {{.Email}} to 0? {{if .AdminOwned}}The customer can use its full {{gb .Limit}} GB again.{{else if gt .Limit 0}}The {{gb .Used}} GB already used is taken from the plan, and the customer can use its full {{gb .Limit}} GB again.{{else}}It has no data limit, so nothing is taken from the plan.{{end}}">{{template "icon" "undo"}}</button>{{else}}<span class="act act-off" title="Time has ended: add time first, then reset">{{template "icon" "undo"}}</span>{{end}}{{end}}
         <a class="act" href="{{u "/customers/"}}{{.ID}}" title="Details and history" aria-label="Details of {{.Email}}">{{template "icon" "info"}}</a>
         <button class="act act-danger" form="del-{{.ID}}" title="Delete" aria-label="Delete {{.Email}}" data-ask="Delete {{.Email}}?{{if not .AdminOwned}}{{if .RefundGB}} About {{gb .RefundGB}} GB of unused data goes back to the plan.{{else}} No data goes back to the plan.{{end}}{{end}}">{{template "icon" "trash"}}</button></td>
-      <td class="on" data-live="t{{.ID}}">{{if .Known}}<label class="switch switch-sm" title="{{if .Enabled}}On: can connect{{else}}Off: can't connect{{end}}"><input type="checkbox" data-submit="tog-{{.ID}}"{{if .Enabled}} checked{{end}} aria-label="{{.Email}} can connect"><span class="switch-ui"></span></label>{{end}}</td>
-      <td class="title" data-label="Customer" data-live="n{{.ID}}"><a class="strong" href="{{u "/customers/"}}{{.ID}}">{{.Email}}</a>{{if .Online}} <span class="dot-online" title="Online"></span>{{end}}{{if .Comment}}<small class="sub">{{.Comment}}</small>{{end}}<small class="sub seen">{{if .Online}}Online now{{else if .LastSeen}}Seen {{rel .LastSeen}}{{else if and .Known (eq .Used 0)}}Never connected{{end}}</small></td>
-      <td data-label="Status" data-live="s{{.ID}}">{{template "tag" .}}</td>
-      <td data-label="Usage" class="usage" data-live="u{{.ID}}"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Limit}} GB</span></span>{{template "bar" .Percent}}</td>
-      <td data-label="Ends" data-live="e{{.ID}}"><span title="{{if gt .Expiry 0}}{{date (ms .Expiry)}}{{end}}">{{expiry .Expiry}}</span></td>
+      <td class="on">{{if .Known}}<label class="switch switch-sm" title="{{if .Enabled}}On: can connect{{else}}Off: can't connect{{end}}"><input type="checkbox" data-submit="tog-{{.ID}}"{{if .Enabled}} checked{{end}} aria-label="{{.Email}} can connect"><span class="switch-ui"></span></label>{{end}}</td>
+      <td class="title" data-label="Customer"><a class="strong" href="{{u "/customers/"}}{{.ID}}">{{.Email}}</a>{{if .Online}} <span class="dot-online" title="Online"></span>{{end}}{{if .Comment}}<small class="sub">{{.Comment}}</small>{{end}}<small class="sub seen">{{if .Online}}Online now{{else if .LastSeen}}Seen {{rel .LastSeen}}{{else if and .Known (eq .Used 0)}}Never connected{{end}}</small></td>
+      <td data-label="Status">{{template "tag" .}}</td>
+      <td data-label="Usage" class="usage"><span class="num">{{gb .Used}} <span class="muted">/ {{gb .Limit}} GB</span></span>{{template "bar" .Percent}}</td>
+      <td data-label="Ends"><span title="{{if gt .Expiry 0}}{{date (ms .Expiry)}}{{end}}">{{expiry .Expiry}}</span></td>
       {{if $p.User.IsAdmin}}<td data-label="Reseller">{{if .AdminOwned}}<span class="muted">Admin</span>{{else}}<a href="{{u "/resellers/"}}{{.OwnerID}}">{{.Owner}}</a>{{end}}</td>{{end}}
       <td class="col-wide" data-label="Inbounds"><span class="chips">{{range .Inbounds}}<span class="chip">{{.}}</span>{{end}}</span></td>
     </tr>{{end}}</tbody>
