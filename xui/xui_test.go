@@ -16,3 +16,14 @@ func TestParseSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestOlderThan(t *testing.T) {
+	for _, c := range []struct {
+		v    string
+		want bool
+	}{{"3.11.9", true}, {"3.12.0", false}, {"3.12.1", false}, {"3.13", false}, {"2.8.5", true}, {"4.0.0", false}, {"3.12.0-beta", false}} {
+		if got := olderThan(c.v, MinVersion); got != c.want {
+			t.Errorf("olderThan(%q) = %v", c.v, got)
+		}
+	}
+}

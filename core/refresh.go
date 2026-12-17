@@ -27,6 +27,64 @@ type refreshState struct {
 	fullAt      time.Time
 }
 
+// syncState makes event syncs share one read: many pages opened at the same
+// moment wait for the same read instead of each starting their own.
+type syncState struct {
+	mu      sync.Mutex
+	running chan struct{} // closed when the read in progress ends; nil when none
+	lastTry time.Time     // when the last read started (by Relay's clock)
+}
+
+// FullReadEvery is how old the last full read may get before an event sync
+// does a full read instead of the quick one, so things the quick read can't
+// see (a note or a subscription ID changed in 3X-UI) still show up.
+const FullReadEvery = 10 * time.Minute
+
+// SyncIfOld reads 3X-UI when the last read started more than maxAge ago
+// (maxAge 0: always), and waits up to wait for it. Relay reads 3X-UI only on
+// events like this: a page opened, a Telegram command, the daily hour. It
+// reports whether the data is fresh when it returns (false: the read is still
+// running, or the data is old and wait was 0).
+func (s *Service) SyncIfOld(maxAge, wait time.Duration) bool {
+	s.sy.mu.Lock()
+	ch := s.sy.running
+	if ch == nil {
+		if maxAge > 0 && !s.sy.lastTry.IsZero() && s.Clock().Sub(s.sy.lastTry) < maxAge {
+			s.sy.mu.Unlock()
+			return true
+		}
+		ch = make(chan struct{})
+		s.sy.running, s.sy.lastTry = ch, s.Clock()
+		go func() {
+			s.Pulse()
+			s.sy.mu.Lock()
+			s.sy.running = nil
+			s.sy.mu.Unlock()
+			close(ch)
+		}()
+	}
+	s.sy.mu.Unlock()
+	if wait <= 0 {
+		return false
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-ch:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
+// noteSync records that a read started now (the Sync button, a suspension),
+// so the next page doesn't read again right away.
+func (s *Service) noteSync() {
+	s.sy.mu.Lock()
+	s.sy.lastTry = s.Clock()
+	s.sy.mu.Unlock()
+}
+
 // noteSeen remembers a customer's values after Relay itself changed them,
 // so the next refresh doesn't log Relay's own change as made in 3X-UI.
 func (s *Service) noteSeen(email string, rec *xui.Record) {
@@ -59,37 +117,27 @@ func (s *Service) swapSeen(email string, now seen) (seen, bool) {
 // there, and keeps the customers of suspended resellers turned off.
 // It writes the data file only when a customer or an inbound went away.
 func (s *Service) Refresh() error {
+	s.noteSync()
 	s.rf.mu.Lock()
 	defer s.rf.mu.Unlock()
 	return s.refresh()
 }
 
-// SinceFull is how long ago the last full read of 3X-UI worked.
-func (s *Service) SinceFull() time.Duration {
-	s.rf.mu.Lock()
-	defer s.rf.mu.Unlock()
-	if s.rf.fullAt.IsZero() {
-		return time.Duration(1 << 62)
-	}
-	return time.Since(s.rf.fullAt)
-}
-
-// Pulse is the quick read that runs every few seconds: usage and online
-// status of every client in one small request. When 3X-UI says something
-// other than usage changed (a limit, an end date, a client added or deleted)
-// it does a full read instead. Older 3X-UI versions without the quick read
-// always get the full read.
+// Pulse is the read an event sync does: usage and online status of every
+// client in one small request. When 3X-UI says something other than usage
+// changed (a limit, an end date, a client added or deleted), or the last full
+// read is older than FullReadEvery, it does a full read instead.
 func (s *Service) Pulse() error {
 	s.rf.mu.Lock()
 	defer s.rf.mu.Unlock()
-	if s.rf.fullAt.IsZero() {
+	if s.rf.fullAt.IsZero() || time.Since(s.rf.fullAt) > FullReadEvery {
 		return s.refresh()
 	}
 	snap, err := s.Remote().Snapshot(s.rf.revision)
 	switch {
 	case err != nil:
-		// No quick read on this 3X-UI, or it failed: the full read decides
-		// whether 3X-UI is really unreachable.
+		// The quick read failed: the full read decides whether 3X-UI is
+		// really unreachable.
 		return s.refresh()
 	case snap.Revision != s.rf.revision:
 		if err := s.refresh(); err != nil {
@@ -137,7 +185,7 @@ func (s *Service) refresh() error {
 	inbounds, err := remote.Inbounds()
 	if err == nil {
 		var records []*xui.Record
-		if records, err = remote.ClientsWith(inbounds); err == nil {
+		if records, err = remote.Clients(); err == nil {
 			online, onlineErr := remote.Online()
 			s.apply(inbounds, records, online, onlineErr == nil)
 			if seen, err := remote.LastOnline(); err == nil {
@@ -168,7 +216,7 @@ func (s *Service) RefreshNow() error {
 func (s *Service) apply(rows []*xui.Inbound, records []*xui.Record, online []string, onlineOK bool) {
 	remote := s.Remote()
 	supported := map[string]bool{}
-	for _, p := range remote.Protocols() {
+	for _, p := range xui.Protocols {
 		supported[p] = true
 	}
 	var inbounds []store.Inbound
@@ -187,7 +235,7 @@ func (s *Service) apply(rows []*xui.Inbound, records []*xui.Record, online []str
 			isOnline[e] = true
 		}
 	}
-	mode, version := remote.Info()
+	version := remote.Version()
 	l := s.Live
 	l.mu.Lock()
 	oldInbounds := l.inbounds
@@ -196,7 +244,7 @@ func (s *Service) apply(rows []*xui.Inbound, records []*xui.Record, online []str
 	}
 	l.clients, l.online = byEmail, isOnline
 	l.noteOnline(isOnline, s.nowMS())
-	l.at, l.errCode, l.mode, l.version, l.ready = s.now(), "", mode, version, true
+	l.at, l.errCode, l.version, l.ready = s.now(), "", version, true
 	l.mu.Unlock()
 
 	// An empty list may be a glitch in 3X-UI: only trust it twice in a row.

@@ -279,7 +279,7 @@ func (s *Service) ResetUsage(who Who, cid int64) error {
 			return err
 		}
 	}
-	sendErr := remote.ResetTraffic(c.Email, cur.InboundIDs)
+	sendErr := remote.ResetTraffic(c.Email)
 	after, readErr := remote.Client(c.Email)
 	done := readErr == nil && after != nil && after.HasTraffic && after.Up+after.Down < used
 	if sendErr == nil && !done && readErr != nil {
@@ -656,7 +656,7 @@ func (s *Service) checkInbounds(owner *store.User, ids, previous []int) ([]int, 
 		return nil, Err("inbound_denied")
 	}
 	supported := map[string]bool{}
-	for _, p := range s.Remote().Protocols() {
+	for _, p := range xui.Protocols {
 		supported[p] = true
 	}
 	for _, id := range ids {
@@ -678,9 +678,6 @@ func (s *Service) checkInbounds(owner *store.User, ids, previous []int) ([]int, 
 				return nil, Err("mixed_protocols")
 			}
 		}
-	}
-	if len(ids) > 1 && s.Remote().SingleInbound() {
-		return nil, Err("single_inbound")
 	}
 	return ids, nil
 }

@@ -67,27 +67,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.login)
 	mux.HandleFunc("POST /logout", s.auth(s.logout))
-	mux.HandleFunc("GET /{$}", s.auth(s.dashboard))
+	mux.HandleFunc("GET /{$}", s.auth(s.fresh(s.dashboard)))
 	mux.HandleFunc("POST /sync", s.auth(s.syncNow))
+	mux.HandleFunc("GET /sync/wait", s.auth(s.syncDone))
 
-	mux.HandleFunc("GET /customers", s.auth(s.customerList))
+	mux.HandleFunc("GET /customers", s.auth(s.fresh(s.customerList)))
 	mux.HandleFunc("GET /customers/new", s.auth(s.customerNew))
 	mux.HandleFunc("POST /customers/new", s.auth(s.customerCreate))
-	mux.HandleFunc("GET /customers/{id}", s.auth(s.customerDetail))
-	mux.HandleFunc("GET /customers/{id}/edit", s.auth(s.customerEdit))
+	mux.HandleFunc("GET /customers/{id}", s.auth(s.fresh(s.customerDetail)))
+	mux.HandleFunc("GET /customers/{id}/edit", s.auth(s.fresh(s.customerEdit)))
 	mux.HandleFunc("POST /customers/{id}/edit", s.auth(s.customerUpdate))
 	mux.HandleFunc("GET /customers/{id}/links", s.auth(s.customerLinks))
 	mux.HandleFunc("POST /customers/{id}/delete", s.auth(s.customerDelete))
 	mux.HandleFunc("POST /customers/{id}/toggle", s.auth(s.customerToggle))
 	mux.HandleFunc("POST /customers/{id}/reset", s.auth(s.customerReset))
-	mux.HandleFunc("GET /bulk", s.auth(s.bulkPage))
+	mux.HandleFunc("GET /bulk", s.auth(s.fresh(s.bulkPage)))
 	mux.HandleFunc("POST /bulk", s.auth(s.bulkStep))
 	mux.HandleFunc("GET /jobs/{id}", s.auth(s.jobPage))
 
-	mux.HandleFunc("GET /resellers", s.admin(s.resellerList))
+	mux.HandleFunc("GET /resellers", s.admin(s.fresh(s.resellerList)))
 	mux.HandleFunc("GET /resellers/new", s.admin(s.resellerNew))
 	mux.HandleFunc("POST /resellers/new", s.admin(s.resellerCreate))
-	mux.HandleFunc("GET /resellers/{id}", s.admin(s.resellerDetail))
+	mux.HandleFunc("GET /resellers/{id}", s.admin(s.fresh(s.resellerDetail)))
 	mux.HandleFunc("POST /resellers/{id}", s.admin(s.resellerSave))
 	mux.HandleFunc("POST /resellers/{id}/renew", s.admin(s.resellerRenew))
 	mux.HandleFunc("POST /resellers/{id}/adjust", s.admin(s.resellerAdjust))
@@ -144,9 +145,35 @@ func (s *Server) Handler() http.Handler {
 type ctxKey struct{}
 
 type reqState struct {
-	user  store.User
-	token string
-	csrf  string
+	user    store.User
+	token   string
+	csrf    string
+	syncing bool // the page shows the last data while a read of 3X-UI finishes
+}
+
+// Event sync: a page with customers reads 3X-UI first when the data is older
+// than syncAge, waiting up to syncWait. There is no reading in the background.
+const (
+	syncAge  = time.Minute
+	syncWait = 2 * time.Second
+)
+
+// fresh reads 3X-UI before a page that shows customers, when the data is
+// older than syncAge. If the read takes longer than syncWait the page shows
+// the last data and reloads itself once when the read is done.
+func (s *Server) fresh(fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.svc.SyncIfOld(syncAge, syncWait) {
+			state(r).syncing = true
+		}
+		fn(w, r)
+	}
+}
+
+// syncWait answers when the read in progress has ended (the page then reloads).
+func (s *Server) syncDone(w http.ResponseWriter, r *http.Request) {
+	s.svc.SyncIfOld(syncAge, 20*time.Second)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func state(r *http.Request) *reqState {
@@ -184,9 +211,7 @@ func (s *Server) protect(next http.Handler) http.Handler {
 
 		st := &reqState{}
 		if c, err := r.Cookie(cookieName); err == nil {
-			// The page's own updates don't count as activity: a forgotten open tab still signs out after an hour.
-			live := r.Method == http.MethodGet && r.Header.Get("X-Relay-Live") == "1"
-			if sess := s.sessions.get(c.Value, !live); sess != nil {
+			if sess := s.sessions.get(c.Value); sess != nil {
 				st.token, st.csrf = c.Value, sess.csrf
 				if sess.userID != 0 {
 					s.st.Read(func(d *store.Data) {
@@ -403,7 +428,7 @@ func expired(s *session, now time.Time) bool {
 	return now.Sub(s.created) > sessionLifetime || now.Sub(s.seen) > sessionIdle
 }
 
-func (ss *sessions) get(token string, touch bool) *session {
+func (ss *sessions) get(token string) *session {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	sess := ss.m[digest(token)]
@@ -414,9 +439,7 @@ func (ss *sessions) get(token string, touch bool) *session {
 		delete(ss.m, digest(token))
 		return nil
 	}
-	if touch {
-		sess.seen = time.Now()
-	}
+	sess.seen = time.Now()
 	copy := *sess
 	return &copy
 }

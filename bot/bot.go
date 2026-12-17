@@ -23,7 +23,6 @@ var Prefs = map[string][][3]string{
 		{"quick_delete", "Warning when a reseller deletes a customer within 24 hours of creating it", "1"},
 		{"refused", "Changes 3X-UI refused or Relay could not confirm", "1"},
 		{"requests", "Requests from resellers for more data", "1"},
-		{"sync", "3X-UI unreachable and back again", "1"},
 		{"plans", "Reseller plans almost used up or about to end", "1"},
 		{"removals", "Customers or inbounds deleted in 3X-UI", "1"},
 		{"changes", "Customers changed directly in 3X-UI", ""},

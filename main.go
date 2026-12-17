@@ -170,7 +170,7 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	}
 
 	stop := make(chan struct{})
-	go refreshLoop(svc, stop)
+	go svc.SyncIfOld(0, 0) // first read of 3X-UI; after that only on events (pages, Telegram, the daily hour)
 	go chores(svc, tg, dataPath, stop)
 	go tg.Run(stop)
 	defer st.Flush() // usage and online status not written yet
@@ -196,38 +196,6 @@ func serve(dataPath string, transport http.RoundTripper) error {
 	shutdown, done := context.WithTimeout(context.Background(), 10*time.Second)
 	defer done()
 	return srv.Shutdown(shutdown)
-}
-
-// refreshLoop reads 3X-UI: usage and online status every 10 seconds (one
-// small request), everything else every minute or as soon as 3X-UI says
-// something changed. It slows down while 3X-UI is down. What it reads is
-// kept in memory only; nothing is written to disk unless a customer or an
-// inbound went away.
-func refreshLoop(svc *core.Service, stop <-chan struct{}) {
-	failures := 0
-	for {
-		delay := 10 * time.Second
-		var err error
-		if svc.SinceFull() >= time.Minute {
-			err = svc.Refresh()
-		} else {
-			err = svc.Pulse()
-		}
-		if err != nil {
-			failures++
-			if failures == 1 || failures%20 == 0 {
-				log.Printf("reading 3X-UI failed: %s", core.Code(err))
-			}
-			delay = min(15*time.Second<<min(failures, 4), 5*time.Minute) // try soon, then up to 5 minutes apart
-		} else {
-			failures = 0
-		}
-		select {
-		case <-stop:
-			return
-		case <-time.After(delay):
-		}
-	}
 }
 
 // chores writes waiting changes to disk, trims the activity log once a day

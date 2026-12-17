@@ -25,6 +25,7 @@ func (b *Bot) handle(u update) {
 		return
 	}
 	chat := m.Chat.ID
+	b.svc.SyncIfOld(time.Minute, 3*time.Second) // a command is an event: answer with data at most a minute old
 	cmd, rest, _ := strings.Cut(strings.TrimSpace(m.Text), " ")
 	cmd, _, _ = strings.Cut(strings.ToLower(cmd), "@")
 	rest = strings.TrimSpace(rest)
@@ -471,6 +472,7 @@ func (b *Bot) button(u update) {
 	if a == nil || q.Message == nil {
 		return
 	}
+	b.svc.SyncIfOld(time.Minute, 3*time.Second)
 	chat, msgID := q.Message.Chat.ID, q.Message.MessageID
 	user := b.chatUser(chat)
 	answer := func(text string, alert bool) {

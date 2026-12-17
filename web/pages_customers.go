@@ -213,7 +213,7 @@ func (s *Server) customerFormPage(w http.ResponseWriter, r *http.Request, status
 			v = &formValues{Enable: true, Time: "new", Days: "30", Hours: "0"}
 		}
 		supported := map[string]bool{}
-		for _, p := range s.svc.Remote().Protocols() {
+		for _, p := range xui.Protocols {
 			supported[p] = true
 		}
 		var choices []store.Inbound
@@ -229,7 +229,7 @@ func (s *Server) customerFormPage(w http.ResponseWriter, r *http.Request, status
 		s.errorPage(w, r, http.StatusNotFound, "not_found")
 		return
 	}
-	data["V"], data["Single"] = v, s.svc.Remote().SingleInbound()
+	data["V"] = v
 	title := "New customer"
 	if cid != 0 {
 		title = "Edit customer"
@@ -246,7 +246,7 @@ func fieldOf(code string) string {
 		return "expiry"
 	case "invalid_identifier", "identity_conflict":
 		return "email"
-	case "inbound_denied", "inbound_unavailable", "mixed_protocols", "no_inbound", "single_inbound":
+	case "inbound_denied", "inbound_unavailable", "mixed_protocols", "no_inbound":
 		return "inbounds"
 	case "password_policy", "admin_password_policy", "wrong_password":
 		return "password"
@@ -462,7 +462,7 @@ func (s *Server) bulk(w http.ResponseWriter, r *http.Request, stage string, stat
 	}
 	data := map[string]any{"Count": len(ids), "Action": action, "Picked": picked, "Filter": f, "PageError": errKey, "Days": days, "Hours": hours, "GB": gbValue}
 	supported := map[string]bool{}
-	for _, p := range s.svc.Remote().Protocols() {
+	for _, p := range xui.Protocols {
 		supported[p] = true
 	}
 	now := time.Now().Unix()

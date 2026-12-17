@@ -239,36 +239,13 @@
     if (find) find.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
   }
 
-  // Live pages: every 10 seconds, while the tab is visible, fetch this page
-  // again and swap in the parts marked data-live (usage, online, status).
-  // Nothing else on the page changes, so ticked boxes, typing and scroll stay.
-  // Relay answers from memory; it never asks 3X-UI because a page is open.
-  if (document.body.hasAttribute('data-live-page') && window.fetch && window.DOMParser) {
-    var busy = false, stopped = false;
-    var tick = function () {
-      if (busy || stopped || document.hidden) return;
-      busy = true;
-      fetch(location.href, { headers: { 'X-Relay-Live': '1' }, credentials: 'same-origin', cache: 'no-store' })
-        .then(function (r) {
-          if (!r.ok || r.redirected) { stopped = true; return null; } // signed out or an error: stop, the next click shows why
-          return r.text();
-        })
-        .then(function (html) {
-          if (!html) return;
-          var doc = new DOMParser().parseFromString(html, 'text/html');
-          $$('[data-live]').forEach(function (el) {
-            var fresh = doc.querySelector('[data-live="' + el.dataset.live + '"]');
-            if (fresh && fresh.innerHTML !== el.innerHTML) {
-              el.innerHTML = fresh.innerHTML;
-              bars(el);
-            }
-          });
-        })
-        .catch(function () {})
-        .then(function () { busy = false; });
-    };
-    setInterval(tick, 10000);
-    document.addEventListener('visibilitychange', function () { if (!document.hidden) tick(); });
+  // Event sync: when the page was made while a read of 3X-UI was still
+  // running, wait for that read to end and reload once with fresh data.
+  var waitURL = document.body.getAttribute('data-syncing');
+  if (waitURL && window.fetch) {
+    fetch(waitURL, { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { if (r.ok && !r.redirected) location.reload(); })
+      .catch(function () {});
   }
 
   // Pages that follow a running job reload themselves.

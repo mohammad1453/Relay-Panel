@@ -15,7 +15,7 @@
 <div class="card flush">
 <table class="table table-cards table-acts">
   <thead><tr><th class="th-acts">Actions</th><th class="th-on">On</th><th>Reseller</th><th>Plan</th><th>Ends</th><th class="num">Customers</th><th class="col-wide">Last sign-in</th></tr></thead>
-  <tbody data-live="rows">{{range .D.Rows}}
+  <tbody>{{range .D.Rows}}
   <tr>
     <td class="acts"><a class="act" href="{{u "/resellers/"}}{{.ID}}" title="Edit" aria-label="Edit {{.Username}}">{{template "icon" "edit"}}</a>
       <a class="act" href="{{u "/customers"}}?owner={{.ID}}" title="Their customers" aria-label="Customers of {{.Username}}">{{template "icon" "users"}}</a>

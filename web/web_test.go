@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -355,50 +356,61 @@ func TestCompressedPagesAndCachedFiles(t *testing.T) {
 	}
 }
 
-func TestLivePagesAreMarkedAndUpdatesDontKeepSessionsAlive(t *testing.T) {
+func TestPagesReadXUIOnlyWhenDataIsOld(t *testing.T) {
 	s := newSite(t)
+	var mu sync.Mutex
+	clock := time.Now()
+	s.svc.Clock = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	later := func(d time.Duration) { mu.Lock(); clock = clock.Add(d); mu.Unlock() }
 	cid, _ := s.svc.CreateCustomer(s.reseller, core.CustomerForm{Email: "ali-phone", Volume: "5", Enable: true, Seconds: 48 * 3600, Inbounds: []int{1}})
+	s.svc.Refresh()
 	b := s.browser()
 	b.login("seller")
+
+	// Fresh data (read less than a minute ago): pages don't ask 3X-UI.
+	s.panel.ClearCalls()
 	for _, p := range []string{"/", "/customers", "/customers/" + itoa(cid)} {
-		if _, body := b.get(p); !strings.Contains(body, "data-live-page") || !strings.Contains(body, `data-live="sync"`) {
-			t.Fatalf("%s is not a live page", p)
-		}
+		b.get(p)
 	}
-	for _, p := range []string{"/customers/" + itoa(cid) + "/links", "/customers/" + itoa(cid) + "/edit", "/activity"} {
-		if _, body := b.get(p); strings.Contains(body, "data-live-page") {
-			t.Fatalf("%s must not update by itself", p)
-		}
-	}
-	// Usage read by the quick refresh shows up in the next live update.
-	s.svc.Pulse()
-	s.panel.SetUsage("ali-phone", 3*store.GB)
-	s.panel.SetOnline("ali-phone")
-	if err := s.svc.Pulse(); err != nil {
-		t.Fatal(err)
-	}
-	req, _ := http.NewRequest("GET", b.base+"/customers", nil)
-	req.Header.Set("X-Relay-Live", "1")
-	resp, err := b.c.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if !strings.Contains(string(raw), `data-live="u`+itoa(cid)+`"`) || !strings.Contains(string(raw), "3 <span") || !strings.Contains(string(raw), "dot-online") {
-		t.Fatalf("live answer lacks the new usage:\n%s", raw)
+	if n := s.panel.Count(""); n != 0 {
+		t.Fatalf("fresh pages asked 3X-UI %d times", n)
 	}
 
-	ss := newSessions()
-	token, _ := ss.create(7)
-	old := time.Now().Add(-50 * time.Minute)
-	ss.m[digest(token)].seen = old
-	if ss.get(token, false) == nil || !ss.m[digest(token)].seen.Equal(old) {
-		t.Fatal("a live update kept the session alive")
+	// Data older than a minute: the page reads first and shows the new usage.
+	s.panel.SetUsage("ali-phone", 3*store.GB)
+	later(2 * time.Minute)
+	_, page := b.get("/customers")
+	if s.panel.Count("") == 0 || !strings.Contains(page, "3 <span") || strings.Contains(page, "data-syncing") {
+		t.Fatalf("old data was not read before the page (%d calls)", s.panel.Count(""))
 	}
-	ss.get(token, true)
-	if ss.m[digest(token)].seen.Equal(old) {
-		t.Fatal("a click did not keep the session alive")
+	s.panel.ClearCalls()
+	b.get("/customers")
+	if s.panel.Count("") != 0 {
+		t.Fatal("read again within a minute")
+	}
+
+	// A slow 3X-UI: the page comes from memory, marked to reload once the read ends.
+	s.panel.SetDelay(2500 * time.Millisecond)
+	later(2 * time.Minute)
+	start := time.Now()
+	_, page = b.get("/customers")
+	if time.Since(start) > 2400*time.Millisecond || !strings.Contains(page, `data-syncing="/secret/sync/wait"`) || !strings.Contains(page, "Syncing") {
+		t.Fatalf("slow read: waited %v, marked %v", time.Since(start), strings.Contains(page, "data-syncing"))
+	}
+	if code, _ := b.get("/sync/wait"); code != 204 {
+		t.Fatalf("sync/wait %d", code)
+	}
+	s.panel.SetDelay(0)
+	if _, page = b.get("/customers"); strings.Contains(page, "data-syncing") {
+		t.Fatal("still syncing after the read ended")
+	}
+	// Pages that don't show customers never read 3X-UI.
+	later(2 * time.Minute)
+	s.panel.ClearCalls()
+	b.get("/account")
+	b.get("/activity")
+	if s.panel.Count("") != 0 {
+		t.Fatalf("account/activity asked 3X-UI")
 	}
 }
 

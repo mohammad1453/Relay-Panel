@@ -19,7 +19,6 @@ type Live struct {
 	at       int64            // time of the last good refresh
 	errCode  string           // why the last refresh failed, "" when it worked
 	errAt    int64
-	mode     string
 	version  string
 	ready    bool // at least one good refresh happened
 }
@@ -100,7 +99,6 @@ type Status struct {
 	OK      int64 // time of the last good refresh
 	Failing bool
 	Code    string
-	Mode    string
 	Version string
 	Ready   bool
 }
@@ -109,7 +107,7 @@ type Status struct {
 func (l *Live) Status() Status {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return Status{OK: l.at, Failing: l.errCode != "" && l.errAt >= l.at, Code: l.errCode, Mode: l.mode, Version: l.version, Ready: l.ready}
+	return Status{OK: l.at, Failing: l.errCode != "" && l.errAt >= l.at, Code: l.errCode, Version: l.version, Ready: l.ready}
 }
 
 // put stores one client after Relay changed it (nil removes it).

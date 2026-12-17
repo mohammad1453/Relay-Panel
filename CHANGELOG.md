@@ -6,6 +6,17 @@ All notable changes to Relay are listed here. The format follows
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-17
+
+### Changed
+- **Event-based sync.** Relay no longer reads 3X-UI in the background. It reads only when something happens: Relay starts, someone opens a page with customers and the data is more than a minute old, someone presses **Sync now** or sends a Telegram command, and at the daily report and backup hour. Many pages opened at once share one read. A page waits up to 2 seconds for the read; if 3X-UI is slower it shows the last data and reloads itself once. When nobody uses Relay, nothing is sent to 3X-UI.
+- **3X-UI 3.12 or newer is required.** Support for older versions (the classic API, one inbound per customer, and the fallbacks for missing endpoints) is removed. An older 3X-UI is refused with a clear message.
+- A **Sync now** button on the customer list.
+
+### Removed
+- Pages no longer update their numbers every 10 seconds; press Sync now or reload.
+- The Telegram alert "3X-UI unreachable and back again".
+
 ## [3.1.0] - 2026-12-06
 
 ### Changed
